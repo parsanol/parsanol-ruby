@@ -253,6 +253,14 @@ jobs:
         with:
           platform: ${{ matrix.ruby-platform }}
           ruby-versions: "3.2,3.3,3.4,4.0"
+
+      # logifos-ruby#20: a logifos release shipped platform gems with no
+      # engine in them, and the smoke jobs install only six of the ten
+      # platforms. The same guard rides this train, so the model stays one
+      # model.
+      - name: Assert both engine tiers ride the gem
+        run: ruby .github/scripts/assert_bundled_engine.rb ${{ steps.cross-gem.outputs.gem-path }}
+
       - uses: actions/upload-artifact@v4
         with:
           name: cross-gem-${{ matrix.ruby-platform }}
