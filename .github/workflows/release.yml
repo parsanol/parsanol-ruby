@@ -5,10 +5,11 @@ on:
   workflow_dispatch:
     inputs:
       bump_type:
-        description: "Version bump type (use 'skip' to release existing version)"
+        description: "Version: 'engine' = the vendored engine's version + the runtime revision (the scheme every runtime uses); 'skip' releases the version on main"
         required: true
         type: choice
         options:
+          - engine
           - patch
           - minor
           - major
@@ -18,7 +19,12 @@ on:
           - alpha
           - custom
           - skip
-        default: "patch"
+        default: "engine"
+      runtime_rev:
+        description: "Runtime revision, ONE character (engine 1.6.0 + '0' -> 1.6.0.0): '0' for the build that rides an engine release, '1'..'9' for a runtime-only fix"
+        required: false
+        type: string
+        default: "0"
       custom_version:
         description: "Custom version (only used when bump_type is 'custom', e.g., 1.1.0, 1.1.0.rc.1)"
         required: false
@@ -90,6 +96,17 @@ jobs:
             # Skip version bump - just read current version and create tag if needed
             echo "Skipping version bump, using current version..."
             VERSION=$(grep "VERSION =" lib/parsanol/version.rb | sed 's/.*"\([^"]*\)".*/\1/')
+            # A runtime version IS the engine version plus a one-character
+            # runtime revision (engine 1.6.0 -> 1.6.0.0), the engine being
+            # the parsanol crate this gem pins in Cargo.lock. A version of
+            # any other shape never ships.
+            ENGINE=$(awk '/^name = "parsanol"$/{getline; sub(/^version = "/,""); sub(/"$/,""); print; exit}' Cargo.lock)
+            REV="${VERSION##*.}"
+            BASE="${VERSION%.*}"
+            if [ -z "$ENGINE" ] || [ "${#REV}" -ne 1 ] || [ "$BASE" != "$ENGINE" ]; then
+              echo "::error::parsanol $VERSION is not the engine version + one runtime revision character (engine pin: ${ENGINE:-unknown}; expected ${ENGINE:-?}.<one char>)"
+              exit 1
+            fi
             SHA=$(git rev-parse HEAD)
             TAG="v$VERSION"
 
@@ -115,6 +132,15 @@ jobs:
             echo "release=false" >> $GITHUB_OUTPUT
             if [ "${{ inputs.bump_type }}" = "custom" ]; then
               VERSION_ARG="${{ inputs.custom_version }}"
+            elif [ "${{ inputs.bump_type }}" = "engine" ]; then
+              # The engine version this gem pins + the runtime revision.
+              ENGINE=$(awk '/^name = "parsanol"$/{getline; sub(/^version = "/,""); sub(/"$/,""); print; exit}' Cargo.lock)
+              REV="${{ inputs.runtime_rev }}"
+              if [ -z "$ENGINE" ] || [ "${#REV}" -ne 1 ]; then
+                echo "::error::engine pin not found in Cargo.lock (got '${ENGINE}') or runtime_rev is not one character (got '${REV}')"
+                exit 1
+              fi
+              VERSION_ARG="$ENGINE.$REV"
             else
               VERSION_ARG="${{ inputs.bump_type }}"
             fi
