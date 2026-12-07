@@ -805,6 +805,40 @@ every alternative and reports:
   literal fixes → patch. `version` and `binding_version` move separately:
   model-side-only changes bump `binding_version`.
 
+### The packed artifact (format v2, engine >= 1.7.0)
+
+The JSON artifact is the source of truth. The engine also carries the same
+artifact as bytes: one sha256 over the file verifies it, and a load decodes
+only the small envelope — an entry's grammar decodes when a runtime asks
+for it. On the largest real artifact (364 KB) the engine's load drops from
+4.44 ms to 0.32 ms.
+
+```ruby
+# Produce: the engine verifies the JSON artifact with its own load, then
+# packs it. Deterministic — the same artifact, the same bytes.
+File.binwrite("demo.artifact.pack", Parsanol::PARG::Artifact.pack(File.read("demo.artifact.json")))
+
+# Load from bytes, or let the file decide (`.load` reads either format).
+artifact = Parsanol::PARG::Artifact.load("demo.artifact.pack")
+artifact = Parsanol::PARG::Artifact.from_bytes(File.binread("demo.artifact.pack"))
+artifact.packed?        # => true
+artifact.to_pack        # the bytes it came from
+```
+
+- Only an artifact that passed the engine's JSON verification is ever
+  packed, so a packed file's provenance is its JSON's.
+- Ruby builds its atoms from the envelope, so a packed load asks the
+  engine for the **whole** envelope once; Ruby's own canonical-checksum
+  check still runs on it. The byte tier belongs to the bake's exact text,
+  which a packed file does not carry — the digest over the packed bytes is
+  that proof.
+- `Parsanol::PARG::Packed.available?` says whether the engine library
+  carries the packed ABI (`PARSANOL_FFI_LIB` or the gem-vendored cdylib);
+  without it, `.pack`, `.from_bytes` and a packed `.load` raise
+  `Packed::Error`, and every JSON path reads as before.
+- The format, the C ABI and the measurement:
+  `parsanol-rs/docs/PACKED-ARTIFACTS.md`.
+
 ## Importing foreign grammars
 
 `Parsanol::PARG::Import.import(kind, text)` parses a foreign grammar and

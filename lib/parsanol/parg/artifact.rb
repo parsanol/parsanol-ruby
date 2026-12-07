@@ -15,6 +15,14 @@ module Parsanol
       attr_reader :envelope, :path, :tables_dir, :imports_dir
 
       def self.load(path, tables_dir: nil, imports_dir: nil)
+        # A packed artifact (format v2) opens with its magic: the engine
+        # verifies the digest over the bytes and hands back the envelope.
+        if Packed.packed?(File.binread(path, 8))
+          return from_bytes(File.binread(path), path: path,
+                                                tables_dir: tables_dir || File.dirname(path),
+                                                imports_dir: imports_dir)
+        end
+
         text = PARG.read_utf8(path)
         envelope = JSON.parse(text)
         new(envelope, path, tables_dir || File.dirname(path),
@@ -24,6 +32,34 @@ module Parsanol
       def self.from_json(text, tables_dir: nil, imports_dir: nil)
         new(JSON.parse(text), nil, tables_dir, imports_dir: imports_dir,
                                                raw_text: text)
+      end
+
+      # A packed artifact (format v2, engine >= 1.7.0): the engine verifies
+      # one digest over +data+ and hands back the whole envelope, which is
+      # then checked here like any other. The canonical checksum is
+      # recomputed; the byte tier belongs to the bake's exact text, which a
+      # packed file does not carry -- the digest over the bytes is that
+      # proof. Raises Packed::Error when the engine refuses the data or
+      # predates the ABI.
+      def self.from_bytes(data, path: nil, tables_dir: nil, imports_dir: nil)
+        source = data.b
+        unless Packed.packed?(source)
+          raise ArtifactError,
+                "not a packed artifact: the data does not open with the " \
+                "PARGBIN1 magic (JSON text loads through .from_json or .load)"
+        end
+
+        envelope = JSON.parse(Packed.envelope_json(source))
+        new(envelope, path, tables_dir || (path && File.dirname(path)),
+            imports_dir: imports_dir, packed_source: source)
+      end
+
+      # A JSON artifact as packed bytes (format v2): the engine verifies
+      # +text+ with its own JSON load first, then packs it. Deterministic --
+      # the same artifact, the same bytes. Raises Packed::Error when the
+      # artifact does not verify or the engine predates the ABI.
+      def self.pack(text)
+        Packed.pack(text)
       end
 
       SUPPORTED_SHAPE = "parsanol-tree/v2"
@@ -46,7 +82,10 @@ module Parsanol
         2 => 2, "2" => 2, "v2" => 2
       }.freeze
 
-      def initialize(envelope, path, tables_dir, imports_dir: nil, raw_text: nil)
+      # +raw_text+ is the JSON text the artifact was loaded from (the byte
+      # tier's proof); +packed_source+ the bytes of a packed load.
+      def initialize(envelope, path, tables_dir, imports_dir: nil, raw_text: nil,
+                      packed_source: nil)
         unless envelope["shape"] == SUPPORTED_SHAPE
           raise ArtifactError,
                 "unsupported artifact shape #{envelope['shape'].inspect} " \
@@ -80,6 +119,7 @@ module Parsanol
         # in-memory artifacts (path nil) pass the directory explicitly.
         @imports_dir = imports_dir
         @raw_text = raw_text
+        @packed_source = packed_source
         verify_checksum!
         @compiler = nil
       end
@@ -772,6 +812,24 @@ module Parsanol
         rule = entry(entry_name).fetch("root")
         @compiled ||= {}
         @compiled[rule] ||= compiler.atom_for(rule)
+      end
+
+      # Whether this artifact was loaded from packed bytes (format v2).
+      def packed?
+        !@packed_source.nil?
+      end
+
+      # This artifact as packed bytes (format v2): a packed load answers
+      # with the bytes it came from; a JSON load packs the text it was
+      # loaded from (a sealed artifact verifies against its exact text, so
+      # the original text is what packs). Raises Packed::Error without the
+      # engine's packed ABI, ArtifactError for an artifact built without
+      # its text.
+      def to_pack
+        return @packed_source if @packed_source
+        raise ArtifactError, "an artifact built without its text cannot pack" if @raw_text.nil?
+
+        Packed.pack(@raw_text)
       end
 
       # Two tiers. FAST: when the bake sealed the file, a zero-hole

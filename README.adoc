@@ -30,6 +30,7 @@ While maintaining full API compatibility with Parslet, Parsanol features a compl
 * <<security-features,Security Features>> - Input size and recursion limits
 * <<debug-tools,Debug Tools>> - Tracing and grammar visualization
 * <<benchmarking,Benchmarking>> - Built-in performance testing tools
+* Packed artifacts (format v2) - The same checksummed artifact as bytes, verified by one digest (engine >= 1.7.0; see the PARG language guide)
 
 == Releases
 
