@@ -30,7 +30,7 @@ While maintaining full API compatibility with Parslet, Parsanol features a compl
 * <<security-features,Security Features>> - Input size and recursion limits
 * <<debug-tools,Debug Tools>> - Tracing and grammar visualization
 * <<benchmarking,Benchmarking>> - Built-in performance testing tools
-* Packed artifacts (format v2) - The same checksummed artifact as bytes, loaded in-engine by the extension: an entry's grammar decodes on first use (engine >= 1.7.1; see the PARG language guide)
+* Packed artifacts (format v2) - The same checksummed artifact as bytes, loaded in-engine by the extension: an entry's grammar decodes on first use, and `load("x.json")` prefers the `x.pargc` beside it when it is not older (engine >= 1.7.1; see the PARG language guide)
 
 == Releases
 
