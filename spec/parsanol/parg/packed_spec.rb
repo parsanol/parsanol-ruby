@@ -59,7 +59,7 @@ RSpec.describe Parsanol::PARG::Packed, :native do
     it "loads whichever format a file is" do
       Dir.mktmpdir do |dir|
         json = File.join(dir, "demo.json")
-        pack = File.join(dir, "demo.pack")
+        pack = File.join(dir, "demo.pargc")
         File.write(json, text)
         File.binwrite(pack, bytes)
         as_json = Parsanol::PARG::Artifact.load(json)
