@@ -816,11 +816,11 @@ for it. On the largest real artifact (364 KB) the engine's load drops from
 ```ruby
 # Produce: the engine verifies the JSON artifact with its own load, then
 # packs it. Deterministic — the same artifact, the same bytes.
-File.binwrite("demo.artifact.pack", Parsanol::PARG::Artifact.pack(File.read("demo.artifact.json")))
+File.binwrite("demo.artifact.pargc", Parsanol::PARG::Artifact.pack(File.read("demo.artifact.json")))
 
 # Load from bytes, or let the file decide (`.load` reads either format).
-artifact = Parsanol::PARG::Artifact.load("demo.artifact.pack")
-artifact = Parsanol::PARG::Artifact.from_bytes(File.binread("demo.artifact.pack"))
+artifact = Parsanol::PARG::Artifact.load("demo.artifact.pargc")
+artifact = Parsanol::PARG::Artifact.from_bytes(File.binread("demo.artifact.pargc"))
 artifact.packed?        # => true
 artifact.to_pack        # the bytes it came from
 ```
@@ -834,7 +834,7 @@ artifact.to_pack        # the bytes it came from
   that proof.
 - `Parsanol::PARG::Packed.available?` says whether the engine library
   carries the packed ABI (`PARSANOL_FFI_LIB` or the gem-vendored cdylib);
-  without it, `.pack`, `.from_bytes` and a packed `.load` raise
+  without it, `.pargc`, `.from_bytes` and a packed `.load` raise
   `Packed::Error`, and every JSON path reads as before.
 - The format, the C ABI and the measurement:
   `parsanol-rs/docs/PACKED-ARTIFACTS.md`.
