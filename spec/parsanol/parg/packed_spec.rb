@@ -135,5 +135,32 @@ RSpec.describe Parsanol::PARG::Packed, :native do
       expect { described_class.pack(tampered) }
         .to raise_error(described_class::Error, /checksum/)
     end
+
+    describe "a JSON load's canonical verification" do
+      around do |example|
+        previous = Parsanol::PARG::Artifact.verify_json_with_engine
+        example.run
+      ensure
+        Parsanol::PARG::Artifact.verify_json_with_engine = previous
+      end
+
+      it "defaults to the engine and reads exactly like the Ruby walk" do
+        expect(Parsanol::PARG::Artifact.verify_json_with_engine).to be(true)
+        engine = Parsanol::PARG::Artifact.from_json(text)
+        Parsanol::PARG::Artifact.verify_json_with_engine = false
+        mirror = Parsanol::PARG::Artifact.from_json(text)
+        expect(engine.envelope).to eq(mirror.envelope)
+        expect(engine.parse("main", "12345")).to eq(mirror.parse("main", "12345"))
+      end
+
+      it "refuses a tampered artifact in both modes" do
+        tampered = text.sub("sha256:", "sha256:0")
+        expect { Parsanol::PARG::Artifact.from_json(tampered) }
+          .to raise_error(Parsanol::PARG::ArtifactError, /checksum mismatch/)
+        Parsanol::PARG::Artifact.verify_json_with_engine = false
+        expect { Parsanol::PARG::Artifact.from_json(tampered) }
+          .to raise_error(Parsanol::PARG::ArtifactError, /checksum mismatch/)
+      end
+    end
   end
 end

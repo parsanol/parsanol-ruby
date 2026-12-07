@@ -811,9 +811,11 @@ The JSON artifact is the source of truth. The engine also carries the same
 artifact as bytes: one sha256 over the file verifies it, and a load decodes
 only the small envelope — an entry's grammar decodes the first time that
 entry is parsed. On the largest real artifact (364 KB) the load drops
-from 12.9 ms to 0.73 ms (process CPU, one development host) -- the JSON
-load is dominated by Ruby's own canonical checksum walk, which a packed
-load does not repeat.
+from 12.9 ms to 0.73 ms (process CPU, one development host) -- a packed
+load does not repeat the canonical checksum walk. A JSON load itself
+verifies through the engine when the extension carries the doors (the
+engine's own JSON load runs in a fraction of Ruby's walk), so the JSON
+path is faster there too.
 
 ```ruby
 # Produce: the engine verifies the JSON artifact with its own load, then
@@ -848,6 +850,14 @@ artifact.close          # release the engine handle early (optional)
   re-baked without `--pack` keeps loading as JSON, and so does a
   sibling that is not a packed artifact. `from_json`, `from_bytes` and
   an explicit `.pargc` path are untouched.
+- A JSON load verifies its canonical checksum through the engine when
+  the extension carries the doors: `Artifact.pack` is the engine's own
+  JSON load, and it runs in a fraction of Ruby's canonical walk. The
+  byte tier still verifies first when the bake sealed the file;
+  `Artifact.verify_json_with_engine = false` keeps the pure-Ruby walk,
+  and so does an extension without the doors or an artifact the engine
+  refuses (the walk then decides, and raises on a genuine mismatch) —
+  a load accepts exactly what it accepted before either way.
 - `Parsanol::PARG::Packed.available?` says whether the extension carries
   the doors. The extension is the runtime's engine tier, so a gem built
   from source has them exactly as a platform gem does. Without them,
