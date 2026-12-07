@@ -73,6 +73,13 @@ module Parsanol
           raise Error, "parse failed: #{message}"
         end
 
+        # The cdylib the ffi tier binds, by the search order below; nil
+        # when none is found. Public so the library's other doors (the
+        # packed artifact ABI) bind the same library.
+        def library_path
+          locate_library
+        end
+
         private
 
         # FIFO cap with recency refresh, mirroring Parser::CACHE_LIMIT.

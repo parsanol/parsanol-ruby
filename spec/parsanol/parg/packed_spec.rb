@@ -1,0 +1,95 @@
+# frozen_string_literal: true
+
+require "parsanol"
+require "json"
+require "tmpdir"
+
+# The packed artifact (format v2, engine >= 1.7.0): the same artifact as
+# bytes. One digest over the file verifies it, a load decodes only the
+# small envelope, and every read is the JSON load's. The cases that need
+# the engine run where its library carries the packed ABI.
+RSpec.describe Parsanol::PARG::Packed, :native do
+  let(:source) do
+    <<~PARG
+      grammar Packed version "1.0.0" {
+        value = (1*%x30-39) as number
+        entry main: value
+      }
+    PARG
+  end
+
+  let(:text) { envelope_json(source) }
+
+  def envelope_json(source)
+    document = Parsanol::PARG::Parser.new(source).parse
+    JSON.generate(Parsanol::PARG::Compiler.compile(document).envelope)
+  end
+
+  describe "availability" do
+    it "reports a boolean" do
+      expect(described_class.available?).to be(true).or be(false)
+    end
+  end
+
+  describe "a packed artifact", if: described_class.available? do
+    let(:bytes) { described_class.pack(text) }
+
+    it "opens with the magic and packs deterministically" do
+      expect(described_class.packed?(bytes)).to be(true)
+      expect(described_class.pack(text)).to eq(bytes)
+      expect(described_class.packed?(text)).to be(false)
+    end
+
+    it "reads like its JSON load" do
+      reference = Parsanol::PARG::Artifact.from_json(text)
+      packed = Parsanol::PARG::Artifact.from_bytes(bytes)
+      expect(packed.packed?).to be(true)
+      expect(reference.packed?).to be(false)
+      expect(packed.envelope).to eq(reference.envelope)
+      expect(packed.run_tests).to eq(reference.run_tests)
+      expect(packed.run_tests).to be_empty
+      expect(packed.parse("main", "12345")).to eq(reference.parse("main", "12345"))
+    end
+
+    it "answers its own bytes, and a JSON load packs the text it came from" do
+      expect(Parsanol::PARG::Artifact.from_bytes(bytes).to_pack).to eq(bytes)
+      expect(Parsanol::PARG::Artifact.from_json(text).to_pack).to eq(bytes)
+    end
+
+    it "loads whichever format a file is" do
+      Dir.mktmpdir do |dir|
+        json = File.join(dir, "demo.json")
+        pack = File.join(dir, "demo.pack")
+        File.write(json, text)
+        File.binwrite(pack, bytes)
+        as_json = Parsanol::PARG::Artifact.load(json)
+        as_packed = Parsanol::PARG::Artifact.load(pack)
+        expect(as_json.packed?).to be(false)
+        expect(as_packed.packed?).to be(true)
+        expect(as_packed.path).to eq(pack)
+        expect(as_packed.envelope).to eq(as_json.envelope)
+      end
+    end
+
+    it "refuses a tampered byte with the engine's digest" do
+      damaged = bytes.dup
+      damaged.setbyte(damaged.bytesize - 1, damaged.getbyte(damaged.bytesize - 1) ^ 1)
+      expect { described_class.envelope_json(damaged) }
+        .to raise_error(described_class::Error, /checksum/)
+      expect { Parsanol::PARG::Artifact.from_bytes(damaged) }
+        .to raise_error(described_class::Error)
+    end
+
+    it "refuses JSON text as packed data, by name" do
+      expect { Parsanol::PARG::Artifact.from_bytes(text) }
+        .to raise_error(Parsanol::PARG::ArtifactError, /not a packed artifact/)
+    end
+
+    it "never packs an artifact the engine's own load does not verify" do
+      tampered = text.sub("sha256:", "sha256:0")
+      expect(tampered).not_to eq(text)
+      expect { described_class.pack(tampered) }
+        .to raise_error(described_class::Error, /checksum/)
+    end
+  end
+end

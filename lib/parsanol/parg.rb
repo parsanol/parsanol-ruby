@@ -26,6 +26,7 @@ module Parsanol
     autoload :Document, "parsanol/parg/document"
     autoload :Compiler, "parsanol/parg/compiler"
     autoload :Artifact, "parsanol/parg/artifact"
+    autoload :Packed, "parsanol/parg/packed"
     autoload :Bindings, "parsanol/parg/bindings"
     autoload :ModelBindings, "parsanol/parg/model_bindings"
     autoload :Render, "parsanol/parg/render"
