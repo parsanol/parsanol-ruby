@@ -4,10 +4,10 @@ require "parsanol"
 require "json"
 require "tmpdir"
 
-# The packed artifact (format v2, engine >= 1.7.0): the same artifact as
-# bytes. One digest over the file verifies it, a load decodes only the
-# small envelope, and every read is the JSON load's. The cases that need
-# the engine run where its library carries the packed ABI.
+# The packed artifact (format v2, engine >= 1.7.1): the same artifact as
+# bytes. The extension loads it in-engine -- one digest over the file,
+# the small envelope decoded at load, an entry's grammar on its first
+# use -- and every read is the JSON load's.
 RSpec.describe Parsanol::PARG::Packed, :native do
   let(:source) do
     <<~PARG
@@ -54,6 +54,27 @@ RSpec.describe Parsanol::PARG::Packed, :native do
     it "answers its own bytes, and a JSON load packs the text it came from" do
       expect(Parsanol::PARG::Artifact.from_bytes(bytes).to_pack).to eq(bytes)
       expect(Parsanol::PARG::Artifact.from_json(text).to_pack).to eq(bytes)
+    end
+
+    it "takes an entry's grammar off the engine on first read" do
+      reference = Parsanol::PARG::Artifact.from_json(text)
+      packed = Parsanol::PARG::Artifact.from_bytes(bytes)
+      expect(packed.entries).to eq(reference.entries)
+      expect(packed.entry("main")["grammar"]).to eq(reference.entry("main")["grammar"])
+      # The whole envelope assembles once, and it is the JSON load's.
+      assembled = packed.envelope
+      expect(assembled).to eq(reference.envelope)
+      expect(packed.envelope).to be(assembled)
+    end
+
+    it "close releases the engine handle and names the closed state" do
+      packed = Parsanol::PARG::Artifact.from_bytes(bytes)
+      packed.close
+      packed.close
+      expect(packed.packed?).to be(true)
+      expect(packed.entries).to eq(["main"])
+      expect { packed.parse("main", "12345") }
+        .to raise_error(Parsanol::PARG::ArtifactError, /closed/)
     end
 
     it "loads whichever format a file is" do

@@ -2,23 +2,24 @@
 
 module Parsanol
   module PARG
-    # The packed artifact (format v2, engine >= 1.7.0): the same artifact
-    # as bytes. One sha256 over the file verifies it, and a load decodes
-    # only the small envelope -- an entry's grammar decodes when a runtime
-    # asks for it. Only an artifact that passed the engine's own JSON load
-    # is ever packed, so a packed file's provenance is its JSON's.
+    # The packed artifact (format v2, engine >= 1.7.1): the same artifact
+    # as bytes. The extension loads it in-engine -- one sha256 over the
+    # file, the small envelope decoded at load, an entry's grammar the
+    # first time that entry is asked for -- so nothing the engine already
+    # verified is re-checked or rebuilt in Ruby. Only an artifact that
+    # passed the engine's own JSON load is ever packed, so a packed file's
+    # provenance is its JSON's.
     #
-    # This module binds the cdylib's packed ABI through the +ffi+ gem on
-    # the library +Native::Ffi+ locates, independent of the parser tiers:
-    # Ruby holds the envelope as data, so what it needs from a packed file
-    # is the envelope itself, verified.
+    # The doors are +Native+'s (the Magnus extension): the extension is
+    # the runtime's engine tier, present in a gem built from source
+    # exactly as in a platform gem.
     module Packed
       class Error < ArtifactError; end
 
       MAGIC = "PARGBIN1".b.freeze
 
-      MISSING = "the parsanol engine library does not carry the packed " \
-                "artifact ABI (parsanol >= 1.7.0), or was not found"
+      MISSING = "the parsanol extension does not carry the packed " \
+                "artifact doors (parsanol >= 1.7.1), or is not loaded"
 
       class << self
         # Whether +data+ opens as a packed artifact.
@@ -26,99 +27,86 @@ module Parsanol
           data.byteslice(0, MAGIC.bytesize) == MAGIC
         end
 
-        # Whether the engine library carries the packed ABI.
+        # Whether the loaded extension carries the packed artifact doors.
         def available?
-          !binding.nil?
+          Native.available? && Native.respond_to?(:_parg_artifact_load)
         end
 
-        # The whole envelope of a packed artifact, as JSON text: the engine
-        # verifies one digest over +data+ and decodes every entry's grammar
-        # body for the answer. Raises Packed::Error when the engine refuses
-        # the file or the library predates the ABI.
+        # Load packed +data+ once: the digest over the bytes and the
+        # envelope checks, engine-side. Returns the engine handle, which
+        # +release+ frees.
+        def load(data)
+          door { Native._parg_artifact_load(data.b) }
+        end
+
+        # The envelope a load decodes, as JSON text: no grammar bodies.
+        def small_envelope_json(handle)
+          door { Native._parg_artifact_small_envelope_json(handle) }
+        end
+
+        # The whole envelope as JSON text: every grammar body decodes
+        # here, once.
+        def whole_envelope_json(handle)
+          door { Native._parg_artifact_envelope_json(handle) }
+        end
+
+        # One entry's body members (grammar, resync) as JSON text: the
+        # engine decodes that entry's block on this call.
+        def entry_body_json(handle, entry)
+          door { Native._parg_artifact_entry_body_json(handle, entry.to_s) }
+        end
+
+        # One entry's portable grammar wire as JSON text -- the engine's
+        # own serialization, nil when the entry declares no grammar.
+        def entry_grammar_json(handle, entry)
+          door { Native._parg_artifact_entry_grammar_json(handle, entry.to_s) }
+        end
+
+        # The whole envelope of packed +data+ as JSON text, in one call
+        # (a load that keeps the artifact takes +Artifact.from_bytes+).
         def envelope_json(data)
-          mod = binding
-          raise Error, MISSING if mod.nil?
-
-          data = data.b
-          artifact = mod.artifact_load(data, data.bytesize)
-          raise Error, mod.last_error.to_s if artifact.null?
-
+          handle = load(data)
           begin
-            pointer = mod.artifact_envelope_json(artifact)
-            raise Error, mod.last_error.to_s if pointer.null?
-
-            begin
-              pointer.read_string.force_encoding(Encoding::UTF_8)
-            ensure
-              mod.string_free(pointer)
-            end
+            whole_envelope_json(handle)
           ensure
-            mod.artifact_free(artifact)
+            release(handle)
           end
+        end
+
+        # Release an engine handle. True when the engine dropped one;
+        # false when it no longer knows the handle, or the extension is
+        # gone (interpreter shutdown).
+        def release(handle)
+          Native._parg_artifact_release(handle)
+        rescue StandardError
+          false
         end
 
         # A JSON artifact as packed bytes: the engine verifies +text+ with
-        # its own JSON load first, then packs it. Deterministic -- the same
-        # artifact, the same bytes. Raises Packed::Error when the artifact
-        # does not verify.
+        # its own JSON load first, then packs it. Deterministic -- the
+        # same artifact, the same bytes.
         def pack(text)
-          mod = binding
-          raise Error, MISSING if mod.nil?
+          door { Native._parg_pack(text).b }
+        end
 
-          length = ::FFI::MemoryPointer.new(:size_t, 1)
-          pointer = mod.artifact_pack(text, length)
-          raise Error, mod.last_error.to_s if pointer.null?
-
-          count = length.read_uint64
-          begin
-            pointer.read_bytes(count)
-          ensure
-            mod.pack_free(pointer, count)
-          end
+        # The finalizer body of an artifact's handle: it captures the
+        # handle alone, never the artifact.
+        def finalizer(handle)
+          proc { release(handle) }
         end
 
         private
 
-        # The packed ABI, bound once; nil when no library carries it (the
-        # search order is Native::Ffi's: PARSANOL_FFI_LIB, the gem-vendored
-        # cdylib, then the system linker path).
-        def binding
-          return @binding if defined?(@binding)
+        # A block against the extension's doors: a missing door and an
+        # engine refusal both surface as Packed::Error.
+        def door
+          raise Error, MISSING unless available?
 
-          @binding = begin
-            require "ffi"
-            path = Native::Ffi.library_path
-            bind(path) unless path.nil?
-          rescue StandardError, LoadError
-            nil
+          begin
+            yield
+          rescue ArgumentError, RuntimeError => e
+            raise Error, e.message
           end
-        end
-
-        def bind(path)
-          mod = Module.new do
-            extend ::FFI::Library
-
-            ffi_lib path
-            attach_function :artifact_load, :parsanol_parg_artifact_load,
-                            %i[buffer_in size_t], :pointer
-            attach_function :artifact_free, :parsanol_parg_artifact_free,
-                            %i[pointer], :void
-            attach_function :artifact_envelope_json,
-                            :parsanol_parg_artifact_envelope_json,
-                            %i[pointer], :pointer
-            attach_function :string_free, :parsanol_parg_free,
-                            %i[pointer], :void
-            attach_function :artifact_pack, :parsanol_parg_pack,
-                            %i[string pointer], :pointer
-            attach_function :pack_free, :parsanol_parg_pack_free,
-                            %i[pointer size_t], :void
-            attach_function :last_error, :parsanol_c_last_error,
-                            [], :string
-          end
-          # A library without the ABI fails attach_function above; one that
-          # binds answers its last error here.
-          mod.last_error
-          mod
         end
       end
     end

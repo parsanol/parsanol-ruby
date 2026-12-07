@@ -12,7 +12,16 @@ module Parsanol
     # consume; the embedded PARG source lets a Ruby runtime recompile the atom
     # tree locally without any other dependency.
     class Artifact
-      attr_reader :envelope, :path, :tables_dir, :imports_dir
+      attr_reader :path, :tables_dir, :imports_dir
+
+      # The whole envelope, exactly the tree a JSON load holds. A packed
+      # load assembles it once, here: until then it holds the small
+      # envelope (no grammar bodies), the readers below stay on that
+      # view, and an entry's grammar comes off the engine door.
+      def envelope
+        assemble_packed_envelope! if @packed_handle && !@packed_assembled
+        @envelope
+      end
 
       def self.load(path, tables_dir: nil, imports_dir: nil)
         # A packed artifact (format v2) opens with its magic: the engine
@@ -34,13 +43,16 @@ module Parsanol
                                                raw_text: text)
       end
 
-      # A packed artifact (format v2, engine >= 1.7.0): the engine verifies
-      # one digest over +data+ and hands back the whole envelope, which is
-      # then checked here like any other. The canonical checksum is
-      # recomputed; the byte tier belongs to the bake's exact text, which a
-      # packed file does not carry -- the digest over the bytes is that
-      # proof. Raises Packed::Error when the engine refuses the data or
-      # predates the ABI.
+      # A packed artifact (format v2, engine >= 1.7.1): the extension
+      # verifies one digest over +data+ and decodes the small envelope.
+      # The canonical checksum is not walked again in Ruby -- the engine
+      # verified it before the artifact was packed, and the digest over
+      # the bytes carries that proof (the bake's exact JSON text, which
+      # the byte tier compares, is not in a packed file). An entry's
+      # grammar comes off the engine on the first use of that entry, and
+      # +envelope+ assembles the whole tree on its first read. Raises
+      # Packed::Error when the engine refuses the data or the extension
+      # predates the doors.
       def self.from_bytes(data, path: nil, tables_dir: nil, imports_dir: nil)
         source = data.b
         unless Packed.packed?(source)
@@ -49,9 +61,15 @@ module Parsanol
                 "PARGBIN1 magic (JSON text loads through .from_json or .load)"
         end
 
-        envelope = JSON.parse(Packed.envelope_json(source))
+        handle = Packed.load(source)
+        begin
+          envelope = JSON.parse(Packed.small_envelope_json(handle))
+        rescue StandardError
+          Packed.release(handle)
+          raise
+        end
         new(envelope, path, tables_dir || (path && File.dirname(path)),
-            imports_dir: imports_dir, packed_source: source)
+            imports_dir: imports_dir, packed: { source: source, handle: handle })
       end
 
       # A JSON artifact as packed bytes (format v2): the engine verifies
@@ -83,9 +101,10 @@ module Parsanol
       }.freeze
 
       # +raw_text+ is the JSON text the artifact was loaded from (the byte
-      # tier's proof); +packed_source+ the bytes of a packed load.
+      # tier's proof); +packed+ carries a packed load's bytes and engine
+      # handle (+source+, +handle+).
       def initialize(envelope, path, tables_dir, imports_dir: nil, raw_text: nil,
-                      packed_source: nil)
+                      packed: nil)
         unless envelope["shape"] == SUPPORTED_SHAPE
           raise ArtifactError,
                 "unsupported artifact shape #{envelope['shape'].inspect} " \
@@ -119,32 +138,41 @@ module Parsanol
         # in-memory artifacts (path nil) pass the directory explicitly.
         @imports_dir = imports_dir
         @raw_text = raw_text
-        @packed_source = packed_source
-        verify_checksum!
+        @packed_source = packed && packed[:source]
+        if packed && packed[:handle]
+          # The digest over the bytes is the verification of a packed
+          # load; the canonical walk would redo it in Ruby, at the price
+          # of the whole tree.
+          @packed_handle = packed[:handle]
+          @packed_bodies = {}
+          ObjectSpace.define_finalizer(self, Packed.finalizer(packed[:handle]))
+        else
+          verify_checksum!
+        end
         @compiler = nil
       end
 
-      def version = envelope["version"]
+      def version = @envelope["version"]
 
       # The edition the artifact's trees carry (always 2). Legacy
       # artifacts that spell the field "v2" normalize here.
       def edition
-        EDITION_ALIASES.fetch(envelope.fetch("edition", 2))
+        EDITION_ALIASES.fetch(@envelope.fetch("edition", 2))
       end
 
       # Freshness (parsanol-ruby#209): what source revision and compiler
       # produced this artifact. `source_hash` is the SHA-256 of the .parg
       # text at compile time; nil on artifacts baked before the field
       # existed, so `fresh_against?` answers false rather than guessing.
-      def source_hash = envelope["source_hash"]
+      def source_hash = @envelope["source_hash"]
 
-      def compiler_version = envelope["compiler_version"]
+      def compiler_version = @envelope["compiler_version"]
 
       # The behavior fingerprint (ruby#377): stable across producer
       # metadata, so freshness gates can tell "re-baked by a newer
       # compiler" from "the grammar changed". nil on artifacts baked
       # before the field existed.
-      def semantics_hash = envelope["semantics_hash"]
+      def semantics_hash = @envelope["semantics_hash"]
 
       def fresh_against?(source_text)
         return false if source_hash.nil?
@@ -157,17 +185,22 @@ module Parsanol
       # their own checksummed artifact, pinned to this grammar by source
       # hash. Targets: ruby, rs, ts, python.
       def bindings_artifact(target)
-        Bindings::Artifact.emit(envelope, target)
+        Bindings::Artifact.emit(@envelope, target)
       end
 
       def bindings_artifact_json(target)
-        Bindings::Artifact.emit_json(envelope, target)
+        Bindings::Artifact.emit_json(@envelope, target)
       end
 
-      def entries = envelope["entries"].keys
+      def entries = @envelope["entries"].keys
 
+      # An entry's declaration, its grammar body included. On a packed
+      # load the body comes off the engine on the first read of that
+      # entry (the member order is the bake's again once +envelope+
+      # assembles the whole tree).
       def entry(name)
-        envelope["entries"].fetch(name) do
+        load_packed_entry!(name) if @packed_handle
+        @envelope["entries"].fetch(name) do
           raise ArtifactError, "unknown entry #{name.inspect}"
         end
       end
@@ -256,7 +289,7 @@ module Parsanol
 
       # Render the identifier string from a bound attribute map (F6).
       def render(_entry_name, bound, variant: "default")
-        Render.apply(envelope["render"] || {}, variant, bound)
+        Render.apply(@envelope["render"] || {}, variant, bound)
       end
 
       def render_string(entry_name, input, variant: "default")
@@ -265,7 +298,7 @@ module Parsanol
 
       # Evaluate a named derive spec against a bound map (F6).
       def derive(name, bound)
-        Derive.apply(envelope["derive"] || {}, name, bound)
+        Derive.apply(@envelope["derive"] || {}, name, bound)
       end
 
       def derive_string(entry_name, input, name)
@@ -279,7 +312,7 @@ module Parsanol
       # Re-run the grammar's in-file tests against this artifact. Returns
       # the failure descriptions; empty means every test passes.
       def run_tests(mode: :native)
-        run_test_list(envelope.fetch("tests", []), mode: mode)
+        run_test_list(@envelope.fetch("tests", []), mode: mode)
       end
 
       # Run an external test list (suite files yield Document::Test
@@ -622,7 +655,7 @@ module Parsanol
       end
 
       # Rule documentation embedded from ## doc comments.
-      def rule_docs = envelope.fetch("docs", {})
+      def rule_docs = @envelope.fetch("docs", {})
 
       # Structured parse diagnostics (PN 2): {offset, message} for the
       # deepest failure of the most recent parse attempt on this entry.
@@ -659,7 +692,7 @@ module Parsanol
         @table_cache ||= {}
         return @table_cache[name] if @table_cache.key?(name)
 
-        declared = envelope["tables"].fetch(name) do
+        declared = @envelope["tables"].fetch(name) do
           raise ArtifactError, "artifact does not declare table #{name.inspect}"
         end
         if declared.is_a?(Hash) && declared.key?("rows")
@@ -684,7 +717,7 @@ module Parsanol
       # declared once and consumed identically by every tier's binder.
       # Phase 1 validates the section's shape and exposes it as data.
       def bindings
-        envelope["bindings"]
+        @envelope["bindings"]
       end
 
       BINDINGS_ALLOWED_KEYS = %w[captures entries version].freeze
@@ -759,7 +792,12 @@ module Parsanol
         return @stored_grammar_json[entry_name] if @stored_grammar_json.key?(entry_name)
 
         @stored_grammar_json[entry_name] =
-          if stored_grammar_usable?
+          if @packed_source
+            require_open!
+            # The engine's serialization of the entry's grammar: the wire
+            # reaches the parse lane without a Ruby round trip.
+            Packed.entry_grammar_json(@packed_handle, entry_name) if stored_grammar_usable?
+          elsif stored_grammar_usable?
             grammar = entry(entry_name)["grammar"]
             JSON.generate(grammar).freeze if grammar.is_a?(Hash)
           end
@@ -772,9 +810,9 @@ module Parsanol
         # answer never depends on whether a parse ran first.
         @stored_grammar_usable =
           Native.available? && Native::Parser.extension_loaded? &&
-          envelope["compiler_version"] == Parsanol::VERSION &&
-          envelope.fetch("tables", {}).empty? &&
-          !envelope["customs"] && !envelope["dynamic"] &&
+          @envelope["compiler_version"] == Parsanol::VERSION &&
+          @envelope.fetch("tables", {}).empty? &&
+          !@envelope["customs"] && !@envelope["dynamic"] &&
           !source_uses_imports?
       end
 
@@ -787,14 +825,14 @@ module Parsanol
       # (a rule named `use`) only sends the artifact to the atom lane,
       # which is always correct. One linear pass, unlike the full lexer.
       def source_uses_imports?
-        envelope.fetch("source", "").gsub(NON_CODE, " ").match?(/\buse\b/)
+        @envelope.fetch("source", "").gsub(NON_CODE, " ").match?(/\buse\b/)
       rescue StandardError
         true
       end
 
       def compiler
         @compiler ||= begin
-          document = Parser.new(envelope.fetch("source")).parse
+          document = Parser.new(@envelope.fetch("source")).parse
           # `use`-importing grammars carry dotted cross-grammar rule
           # references that only resolve once the imported sources merge;
           # without this the pure-Ruby path fails on artifacts whose
@@ -832,6 +870,47 @@ module Parsanol
         Packed.pack(@raw_text)
       end
 
+      # Release a packed load's engine handle (the bytes stay engine-side
+      # until then). A no-op on a JSON load, safe to call more than once;
+      # a finalizer releases it when the artifact is collected. The small
+      # envelope stays readable; a grammar the artifact had not yet taken
+      # from the engine no longer loads.
+      def close
+        handle = @packed_handle
+        @packed_handle = nil
+        Packed.release(handle) if handle
+        nil
+      end
+
+      # A packed load holds an entry without its grammar body: the first
+      # read of that entry takes the body off the engine door, once.
+      def load_packed_entry!(name)
+        # After the whole tree assembled there is no body left to take.
+        return unless @packed_bodies
+        return if @packed_bodies.key?(name)
+
+        require_open!
+        body = JSON.parse(Packed.entry_body_json(@packed_handle, name))
+        @envelope["entries"][name].merge!(body) if @envelope["entries"].key?(name)
+        @packed_bodies[name] = true
+      end
+
+      # The whole tree of a packed load, assembled by the engine once (in
+      # the bake's member order) and held from here on.
+      def assemble_packed_envelope!
+        require_open!
+        @envelope = JSON.parse(Packed.whole_envelope_json(@packed_handle))
+        @packed_bodies = nil
+        @packed_assembled = true
+      end
+
+      def require_open!
+        return unless @packed_source && @packed_handle.nil?
+
+        raise ArtifactError,
+              "packed artifact closed: its engine handle was released (close())"
+      end
+
       # Two tiers. FAST: when the bake sealed the file, a zero-hole
       # sha256 over the raw bytes proves byte integrity without parsing
       # semantics — O(bytes), no canonicalization. DEEP: the canonical
@@ -840,10 +919,10 @@ module Parsanol
       # loaded with its raw text verifies BOTH; a bare envelope (direct
       # construction) verifies canonical only.
       def verify_checksum!
-        verify_byte_checksum! if envelope["byte_checksum"]
+        verify_byte_checksum! if @envelope["byte_checksum"]
 
-        stored = envelope["checksum"]
-        computed = Compiler.checksum(envelope)
+        stored = @envelope["checksum"]
+        computed = Compiler.checksum(@envelope)
         return if stored == computed
 
         raise ArtifactError,
@@ -857,7 +936,7 @@ module Parsanol
       # distribution, wrong file, hand-edited payload: all rejected
       # before any parse work.
       def verify_byte_checksum!
-        stored = envelope["byte_checksum"]
+        stored = @envelope["byte_checksum"]
         return if stored.nil? || @raw_text.nil?
 
         placeholder = Compiler::BYTE_CHECKSUM_PLACEHOLDER
