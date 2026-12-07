@@ -805,13 +805,15 @@ every alternative and reports:
   literal fixes → patch. `version` and `binding_version` move separately:
   model-side-only changes bump `binding_version`.
 
-### The packed artifact (format v2, engine >= 1.7.0)
+### The packed artifact (format v2, engine >= 1.7.1)
 
 The JSON artifact is the source of truth. The engine also carries the same
 artifact as bytes: one sha256 over the file verifies it, and a load decodes
-only the small envelope — an entry's grammar decodes when a runtime asks
-for it. On the largest real artifact (364 KB) the engine's load drops from
-4.44 ms to 0.32 ms.
+only the small envelope — an entry's grammar decodes the first time that
+entry is parsed. On the largest real artifact (364 KB) the load drops
+from 12.9 ms to 0.73 ms (process CPU, one development host) -- the JSON
+load is dominated by Ruby's own canonical checksum walk, which a packed
+load does not repeat.
 
 ```ruby
 # Produce: the engine verifies the JSON artifact with its own load, then
@@ -823,19 +825,26 @@ artifact = Parsanol::PARG::Artifact.load("demo.artifact.pargc")
 artifact = Parsanol::PARG::Artifact.from_bytes(File.binread("demo.artifact.pargc"))
 artifact.packed?        # => true
 artifact.to_pack        # the bytes it came from
+artifact.close          # release the engine handle early (optional)
 ```
 
 - Only an artifact that passed the engine's JSON verification is ever
   packed, so a packed file's provenance is its JSON's.
-- Ruby builds its atoms from the envelope, so a packed load asks the
-  engine for the **whole** envelope once; Ruby's own canonical-checksum
-  check still runs on it. The byte tier belongs to the bake's exact text,
-  which a packed file does not carry — the digest over the packed bytes is
-  that proof.
-- `Parsanol::PARG::Packed.available?` says whether the engine library
-  carries the packed ABI (`PARSANOL_FFI_LIB` or the gem-vendored cdylib);
-  without it, `.pargc`, `.from_bytes` and a packed `.load` raise
-  `Packed::Error`, and every JSON path reads as before.
+- The extension loads it in-engine. The digest over the bytes is the
+  verification — the canonical checksum rides inside as provenance and
+  Ruby does not walk it again (the byte tier compares the bake's exact
+  JSON text, which a packed file does not carry). An entry's grammar
+  comes off the engine the first time that entry is parsed, so only the
+  entries a program uses are decoded; `artifact.envelope` assembles the
+  whole tree once, on its first read.
+- `artifact.close` releases the engine handle early (a finalizer releases
+  it when the artifact is collected). The small envelope stays readable;
+  a grammar the artifact had not taken yet names the closed state.
+- `Parsanol::PARG::Packed.available?` says whether the extension carries
+  the doors. The extension is the runtime's engine tier, so a gem built
+  from source has them exactly as a platform gem does. Without them,
+  `.pargc`, `.from_bytes` and a packed `.load` raise `Packed::Error`, and
+  every JSON path reads as before.
 - The format, the C ABI and the measurement:
   `parsanol-rs/docs/PACKED-ARTIFACTS.md`.
 
