@@ -10,6 +10,7 @@
 
 require 'tempfile'
 require 'fileutils'
+require 'json'
 
 def windows?
   RbConfig::CONFIG['host_os'] =~ /mswin|mingw|cygwin/
@@ -176,6 +177,37 @@ begin
   puts "  PASS: #{iterations} parses in #{elapsed.round(3)}s (#{ips.round(1)} IPS)"
 rescue StandardError => e
   puts "  WARN: Performance test error: #{e.message}"
+end
+
+# Test 9: The packed artifact (format v2, engine >= 1.7.0). A platform
+# gem carries the packed ABI in the cdylib it vendors, so the loader is
+# reachable here and nowhere in the rake matrix (a source build has no
+# cdylib): a packed artifact packs, loads and parses like its JSON.
+puts 'Test 9: Testing the packed artifact...'
+begin
+  raise Parsanol::PARG::Packed::MISSING unless Parsanol::PARG::Packed.available?
+
+  source = <<~PARG
+    grammar InstalledGem version "1.0.0" {
+      value = (1*%x30-39) as number
+      entry main: value
+    }
+  PARG
+  document = Parsanol::PARG::Parser.new(source).parse
+  text = JSON.generate(Parsanol::PARG::Compiler.compile(document).envelope)
+  bytes = Parsanol::PARG::Artifact.pack(text)
+  packed = Parsanol::PARG::Artifact.from_bytes(bytes)
+  reference = Parsanol::PARG::Artifact.from_json(text)
+  raise 'a packed load does not report itself packed' unless packed.packed?
+  raise 'the packed envelope differs from the JSON load' unless packed.envelope == reference.envelope
+
+  expected = reference.parse('main', '12345')
+  raise 'the packed parse differs from the JSON load' unless packed.parse('main', '12345') == expected
+  puts '  PASS: a packed artifact packs, loads and parses like its JSON'
+rescue StandardError => e
+  puts "  FAIL: Packed artifact error: #{e.message}"
+  puts e.backtrace.first(5).join("\n")
+  exit 1
 end
 
 puts ''

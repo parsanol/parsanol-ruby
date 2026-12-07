@@ -8,5 +8,7 @@
 #[allow(unused_imports)]
 use parsanol::ffi::c::{
     parsanol_c_last_error, parsanol_c_parse, parsanol_c_parse_len, parsanol_c_register,
-    parsanol_c_release,
+    parsanol_c_release, parsanol_parg_artifact_envelope_json, parsanol_parg_artifact_free,
+    parsanol_parg_artifact_load, parsanol_parg_artifact_prepare,
+    parsanol_parg_artifact_small_envelope_json, parsanol_parg_pack, parsanol_parg_pack_free,
 };
