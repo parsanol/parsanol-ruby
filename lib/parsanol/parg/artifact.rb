@@ -12,6 +12,16 @@ module Parsanol
     # consume; the embedded PARG source lets a Ruby runtime recompile the atom
     # tree locally without any other dependency.
     class Artifact
+      class << self
+        # JSON loads verify the canonical checksum through the engine
+        # when the extension carries the packed doors; the Ruby walk
+        # stays the verifier when this is false (or when there is no
+        # engine, or it refuses what it is handed). A load's acceptance
+        # is the same in both routes.
+        attr_accessor :verify_json_with_engine
+      end
+      @verify_json_with_engine = true
+
       attr_reader :path, :tables_dir, :imports_dir
 
       # The whole envelope, exactly the tree a JSON load holds. A packed
@@ -942,11 +952,14 @@ module Parsanol
       # sha256 over the raw bytes proves byte integrity without parsing
       # semantics — O(bytes), no canonicalization. DEEP: the canonical
       # checksum (cross-engine content equality), which also covers
-      # artifacts baked before byte_checksum existed. A sealed artifact
-      # loaded with its raw text verifies BOTH; a bare envelope (direct
-      # construction) verifies canonical only.
+      # artifacts baked before byte_checksum existed — through the
+      # engine when it is reachable (+engine_verifies_checksum?), a
+      # fraction of the Ruby walk), otherwise the walk itself. A sealed
+      # artifact loaded with its raw text verifies BOTH; a bare envelope
+      # (direct construction) verifies canonical only.
       def verify_checksum!
         verify_byte_checksum! if @envelope["byte_checksum"]
+        return if engine_verifies_checksum?
 
         stored = @envelope["checksum"]
         computed = Compiler.checksum(@envelope)
@@ -955,6 +968,23 @@ module Parsanol
         raise ArtifactError,
               "artifact checksum mismatch: stored #{stored.inspect}, " \
               "computed #{computed.inspect}"
+      end
+
+      # The engine's own JSON load verifies the canonical checksum — a
+      # fraction of the Ruby walk (the ieee bake: ~5 ms against ~10 ms).
+      # False when there is no raw text, the switch is off, the
+      # extension predates the doors, or the engine refused the
+      # artifact: the walk above then verifies (and raises on a genuine
+      # mismatch), so what a load accepts is exactly what it accepted
+      # before.
+      def engine_verifies_checksum?
+        return false unless @raw_text && self.class.verify_json_with_engine
+        return false unless Packed.available?
+
+        Packed.pack(@raw_text)
+        true
+      rescue Packed::Error
+        false
       end
 
       # The bake computed the digest over the file bytes with the
