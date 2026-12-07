@@ -823,6 +823,8 @@ File.binwrite("demo.artifact.pargc", Parsanol::PARG::Artifact.pack(File.read("de
 # Load from bytes, or let the file decide (`.load` reads either format).
 artifact = Parsanol::PARG::Artifact.load("demo.artifact.pargc")
 artifact = Parsanol::PARG::Artifact.from_bytes(File.binread("demo.artifact.pargc"))
+# And a `.json` prefers its packed sibling: when `demo.artifact.pargc`
+# sits beside `demo.artifact.json` and is not older, it is what loads.
 artifact.packed?        # => true
 artifact.to_pack        # the bytes it came from
 artifact.close          # release the engine handle early (optional)
@@ -840,6 +842,12 @@ artifact.close          # release the engine handle early (optional)
 - `artifact.close` releases the engine handle early (a finalizer releases
   it when the artifact is collected). The small envelope stays readable;
   a grammar the artifact had not taken yet names the closed state.
+- `Artifact.load("<stem>.json")` prefers the `<stem>.pargc` beside it
+  when it exists and is not older than the JSON (equal mtimes count --
+  the bake writes both at once). A stale sibling is skipped: a JSON
+  re-baked without `--pack` keeps loading as JSON, and so does a
+  sibling that is not a packed artifact. `from_json`, `from_bytes` and
+  an explicit `.pargc` path are untouched.
 - `Parsanol::PARG::Packed.available?` says whether the extension carries
   the doors. The extension is the runtime's engine tier, so a gem built
   from source has them exactly as a platform gem does. Without them,

@@ -32,11 +32,38 @@ module Parsanol
                                                 imports_dir: imports_dir)
         end
 
+        # The bake writes <stem>.pargc beside <stem>.json. When it is
+        # there and not older than the JSON, it is what loads: a packed
+        # load costs a fraction of the JSON walk (the digest instead of
+        # the canonical checksum). A stale sibling -- a JSON re-baked
+        # without --pack -- is skipped and the JSON reads as before; a
+        # sibling without the packed magic is ignored too.
+        sibling = packed_sibling_of(path)
+        if sibling && Packed.packed?(File.binread(sibling, 8))
+          return from_bytes(File.binread(sibling), path: path,
+                                                   tables_dir: tables_dir || File.dirname(path),
+                                                   imports_dir: imports_dir)
+        end
+
         text = PARG.read_utf8(path)
         envelope = JSON.parse(text)
         new(envelope, path, tables_dir || File.dirname(path),
             imports_dir: imports_dir, raw_text: text)
       end
+
+      # The <stem>.pargc beside a <stem>.json, when it exists and is not
+      # older than it (equal mtimes count: the bake writes both at once,
+      # and coarse filesystem clocks make equal common).
+      def self.packed_sibling_of(path)
+        return nil unless path.to_s.match?(/\.json\z/i)
+
+        sibling = path.to_s.sub(/\.json\z/i, ".pargc")
+        return nil unless File.file?(sibling)
+        return nil unless File.mtime(sibling) >= File.mtime(path.to_s)
+
+        sibling
+      end
+      private_class_method :packed_sibling_of
 
       def self.from_json(text, tables_dir: nil, imports_dir: nil)
         new(JSON.parse(text), nil, tables_dir, imports_dir: imports_dir,

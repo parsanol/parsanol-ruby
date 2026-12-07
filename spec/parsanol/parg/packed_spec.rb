@@ -83,12 +83,35 @@ RSpec.describe Parsanol::PARG::Packed, :native do
         pack = File.join(dir, "demo.pargc")
         File.write(json, text)
         File.binwrite(pack, bytes)
-        as_json = Parsanol::PARG::Artifact.load(json)
+        as_json = Parsanol::PARG::Artifact.load(json) # the sibling is not older: packed
         as_packed = Parsanol::PARG::Artifact.load(pack)
-        expect(as_json.packed?).to be(false)
+        expect(as_json.packed?).to be(true)
         expect(as_packed.packed?).to be(true)
         expect(as_packed.path).to eq(pack)
         expect(as_packed.envelope).to eq(as_json.envelope)
+        # without the sibling the same path loads the JSON
+        File.delete(pack)
+        expect(Parsanol::PARG::Artifact.load(json).packed?).to be(false)
+      end
+    end
+
+    it "prefers the packed sibling of a .json when it is not older" do
+      Dir.mktmpdir do |dir|
+        json = File.join(dir, "demo.artifact.json")
+        pack = File.join(dir, "demo.artifact.pargc")
+        File.write(json, text)
+        File.binwrite(pack, bytes)
+        File.utime(Time.now, Time.now, json)
+        File.utime(Time.now, Time.now, pack)
+        expect(Parsanol::PARG::Artifact.load(json).packed?).to be(true)
+        expect(Parsanol::PARG::Artifact.load(json).path).to eq(json)
+        # a JSON re-baked after the pack outranks the stale sibling
+        File.utime(Time.now + 60, Time.now + 60, json)
+        expect(Parsanol::PARG::Artifact.load(json).packed?).to be(false)
+        # a sibling without the packed magic is ignored
+        File.binwrite(pack, text)
+        File.utime(Time.now, Time.now, pack)
+        expect(Parsanol::PARG::Artifact.load(json).packed?).to be(false)
       end
     end
 
