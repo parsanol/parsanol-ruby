@@ -89,6 +89,31 @@ module Parsanol
       end
     end
 
+    # The normative text export (parsanol-rs#902) is the extension's engine
+    # door too: the engine renders an artifact envelope as RFC 5234 ABNF or
+    # W3C XML EBNF -- the grammar document published beside the artifact,
+    # its `##` doc comments and artifact-checksum header included -- so no
+    # Ruby port of the renderer exists. The envelope crosses as the JSON
+    # text the door decodes, the same door the C ABI and the wasm tier
+    # render from.
+    #
+    # +envelope+ is the envelope Hash (what a compile or Artifact#envelope
+    # yields) or the artifact's own JSON text. +format+ is "abnf" or "ebnf"
+    # (a Symbol spells the same).
+    #
+    # A construct no dialect spells (a positive lookahead, a Unicode
+    # category) raises PARG::Error naming it: never a silent drop.
+    def self.export_text(envelope, format:)
+      unless Native.respond_to?(:_parg_export_text)
+        raise Error, "the parsanol extension does not carry the text-export " \
+                     "door (requires parsanol >= 1.8.5)"
+      end
+      json = envelope.is_a?(String) ? envelope : JSON.generate(envelope)
+      Native._parg_export_text(json, format.to_s)
+    rescue ArgumentError, RuntimeError, JSON::GeneratorError => e
+      raise Error, e.message
+    end
+
     # A block against the extension's canonical doors: a missing door, an
     # engine refusal and a value JSON cannot carry (a non-finite float) all
     # surface as PARG::Error, the engine's refusal in its own words -- the
