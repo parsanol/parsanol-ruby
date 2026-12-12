@@ -3,6 +3,7 @@
 # The PARG compiler builds Parsanol atoms, so requiring "parsanol/parg"
 # directly must also load the parsanol core.
 require "parsanol"
+require "json"
 
 module Parsanol
   # PARG — the parsanol grammar language.
@@ -51,5 +52,56 @@ module Parsanol
     def self.read_utf8(path)
       File.read(path, mode: "r:bom|utf-8")
     end
+
+    # The canonical gate and the reverse writer (rs#906, legs 2 and 3) are
+    # the extension's engine doors: `JSON.generate` keeps insertion order
+    # and spells floats its own way, so the RFC 8785 form and the rendered
+    # text are never reimplemented in Ruby. A value map crosses as the JSON
+    # text the door decodes.
+    CANONICAL_MISSING = "the parsanol extension does not carry the " \
+                        "canonical doors, or is not loaded"
+
+    # Whether the loaded extension carries the canonical doors.
+    def self.canonical_available?
+      Native.available? && Native.respond_to?(:_parg_canonical_json)
+    end
+
+    # The RFC 8785 (JCS) canonical JSON of a value tree: object keys sorted
+    # by UTF-16 code unit at every depth, no whitespace, floats in the
+    # ECMAScript spelling (`-0.0` canonicalizes to `0`).
+    def self.canonical_json(value)
+      canonical_door { Native._parg_canonical_json(JSON.generate(value)) }
+    end
+
+    # The lowercase hex sha256 of +canonical_json+: the identity every
+    # runtime reproduces for the same value map.
+    def self.canonical_sha256(value)
+      canonical_door { Native._parg_canonical_sha256(JSON.generate(value)) }
+    end
+
+    # Render a value map through the emission templates keyed by its
+    # attributes (+templates+), in the map's own order -- the text a writer
+    # emits for a model. A value with no template, or a template naming a
+    # field the captures do not carry, raises rather than dropping it.
+    def self.render_templates(values, templates)
+      canonical_door do
+        Native._parg_render_templates(JSON.generate(values), JSON.generate(templates))
+      end
+    end
+
+    # A block against the extension's canonical doors: a missing door, an
+    # engine refusal and a value JSON cannot carry (a non-finite float) all
+    # surface as PARG::Error, the engine's refusal in its own words -- the
+    # same text the C ABI leaves in its last error.
+    def self.canonical_door
+      raise Error, CANONICAL_MISSING unless canonical_available?
+
+      begin
+        yield
+      rescue ArgumentError, RuntimeError, JSON::GeneratorError => e
+        raise Error, e.message
+      end
+    end
+    private_class_method :canonical_door
   end
 end
