@@ -183,9 +183,8 @@ RSpec.describe "Parsanol::PARG normative text export", :native do
   # door" error on every gem version. This spec drives a clean subprocess
   # that requires, compiles, and exports -- with nothing else loaded first.
   it "exports from a fresh process without any prior parse (#942)" do
-    script = <<~RUBY
+    script = <<~'RUBY'
       require "parsanol"
-      require "json"
       document = Parsanol::PARG::Parser.new(<<~'PARG').parse
         grammar P version "1.0.0" edition "v2" {
           word = 1*( %x61-7A )
@@ -194,7 +193,7 @@ RSpec.describe "Parsanol::PARG normative text export", :native do
       PARG
       envelope = Parsanol::PARG::Compiler.compile(document).envelope
       text = Parsanol::PARG.export_text(envelope, format: :abnf)
-      puts "EXPORT-OK #{text.bytesize}"
+      puts "EXPORT-OK " + text.bytesize.to_s
     RUBY
     out = IO.popen([Gem.ruby, "-I", File.expand_path("../../../lib", __dir__),
                     "-e", script], &:read)
