@@ -104,9 +104,13 @@ module Parsanol
     # A construct no dialect spells (a positive lookahead, a Unicode
     # category) raises PARG::Error naming it: never a silent drop.
     def self.export_text(envelope, format:)
-      unless Native.respond_to?(:_parg_export_text)
-        raise Error, "the parsanol extension does not carry the text-export " \
-                     "door (requires parsanol >= 1.8.5)"
+      # available? first: the extension loads lazily (a ~two-second dyld
+      # bind deferred off `require "parsanol"`), and a bare respond_to?
+      # probes the not-yet-loaded pure-Ruby shim -- the #942 guard error
+      # a fresh process raised on every version until something parsed.
+      unless Native.available? && Native.respond_to?(:_parg_export_text)
+        raise Error, "the parsanol extension is unavailable or does not " \
+                     "carry the text-export door (requires parsanol >= 1.8.5)"
       end
       json = envelope.is_a?(String) ? envelope : JSON.generate(envelope)
       Native._parg_export_text(json, format.to_s)

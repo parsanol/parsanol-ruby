@@ -175,4 +175,30 @@ RSpec.describe "Parsanol::PARG normative text export", :native do
       .to raise_error(Parsanol::PARG::Error,
                       'unknown text format "gbnf" (supported: abnf, ebnf)')
   end
+
+  # parsanol-rs#942: the door guard must trigger the lazy native load.
+  # `require "parsanol"` defers the dyld bind to the first available?/parse;
+  # a bare respond_to? probes the pure-Ruby shim, so a fresh process that
+  # exports BEFORE anything parses raised the spurious "does not carry the
+  # door" error on every gem version. This spec drives a clean subprocess
+  # that requires, compiles, and exports -- with nothing else loaded first.
+  it "exports from a fresh process without any prior parse (#942)" do
+    script = <<~RUBY
+      require "parsanol"
+      document = Parsanol::PARG::Parser.new(<<~'PARG').parse
+        grammar P version "1.0.0" edition "v2" {
+          word = 1*( %x61-7A )
+          entry main: word
+        }
+      PARG
+      envelope = Parsanol::PARG::Compiler.compile(document).envelope
+      text = Parsanol::PARG.export_text(envelope, format: :abnf)
+      puts "EXPORT-OK " + text.bytesize.to_s
+    RUBY
+    out = IO.popen([Gem.ruby, "-I", File.expand_path("../../../lib", __dir__),
+                    "-e", script], &:read)
+    expect(out).to include("EXPORT-OK")
+    expect(out).not_to include("does not carry")
+    expect(out).not_to include("unavailable")
+  end
 end
