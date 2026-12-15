@@ -332,9 +332,9 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "parsanol"
-version = "1.8.8"
+version = "1.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36c1c7ee7a284280779167eb3193d1891df7bf270e836d5c3750789bc8598ce4"
+checksum = "3fdb298253f26e1857b94ac07a8791d3eaf7af0a61843c98c21b9be0e37edd97"
 dependencies = [
  "ahash",
  "getrandom 0.3.4",
@@ -353,9 +353,9 @@ dependencies = [
 
 [[package]]
 name = "parsanol-derive"
-version = "1.8.8"
+version = "1.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51b311252ba768facdc5ba47c6d66b9dd2fa1d5bc0b5a4fda33e7ecc668d2894"
+checksum = "928fa7213db4c055c31cd286425bbfefaa83526a6e4134db010d97c19ba8c88b"
 dependencies = [
  "proc-macro2",
  "quote",
