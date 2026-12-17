@@ -62,8 +62,9 @@ module Parsanol
 
       # Reserve the id before the children, as serialize_entity does, so a
       # recursive path back to this atom reuses it instead of emitting a
-      # second copy.
-      if @preserve_identity
+      # second copy. StateSwitch also resolves its arm targets while
+      # serializing its body (#1001), so it always reserves first.
+      if @preserve_identity || atom.is_a?(Parsanol::Atoms::StateSwitch)
         atom_id = @atoms.size
         @atom_cache[cache_key] = atom_id
         @retained_atoms << atom
@@ -120,6 +121,10 @@ module Parsanol
         serialize_state_dec(atom)
       when Parsanol::Atoms::StateCount
         serialize_state_count(atom)
+      when Parsanol::Atoms::StateCopy
+        serialize_state_copy(atom)
+      when Parsanol::Atoms::StateEq
+        serialize_state_eq(atom)
       when Parsanol::Atoms::StateMatch
         serialize_state_match(atom)
       when Parsanol::Atoms::StateSwitch
@@ -347,16 +352,37 @@ module Parsanol
       { "StateCount" => { "slot" => atom.slot.to_s, "value" => atom.value } }
     end
 
+    def serialize_state_copy(atom)
+      { "StateCopy" => { "src" => atom.src.to_s, "dst" => atom.dst.to_s } }
+    end
+
+    def serialize_state_eq(atom)
+      { "StateEq" => { "slot" => atom.slot.to_s, "value" => atom.value } }
+    end
+
     def serialize_state_match(atom)
       { "StateMatch" => { "slot" => atom.slot.to_s } }
     end
 
     def serialize_state_switch(atom)
+      arms = atom.arms.transform_keys(&:to_s)
+      # #1001: emit the resolved target atom ids beside the rule names
+      # so arms reach capture-bearing rules (never Named-wrapped) in the
+      # Rust artifact runtime; the names stay for older engines.
+      arm_targets = {}
+      arms.each_value do |rule|
+        key = rule.to_s
+        arm_targets[key] ||= serialize_atom(atom.resolve(key))
+      end
+      default = atom.default
+      default_target = default && serialize_atom(atom.resolve(default.to_s))
       {
         "StateSwitch" => {
           "slot" => atom.slot.to_s,
-          "arms" => atom.arms.transform_keys(&:to_s),
-          "default" => atom.default,
+          "arms" => arms,
+          "default" => default,
+          "arm_targets" => arm_targets,
+          "default_target" => default_target,
         },
       }
     end

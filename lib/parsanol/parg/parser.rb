@@ -29,7 +29,7 @@ module Parsanol
       STATE_KEYWORDS = %w[custom state].freeze
       KEYWORDS = %w[grammar as alt from_table column bindings render derive
                     preprocess entry table_lookup custom state set switch
-                    push pop peek shift inc dec count
+                    push pop peek shift inc dec count copy eq
                     skip until atomic capture].freeze
 
       def initialize(text)
@@ -653,6 +653,18 @@ module Parsanol
           advance if negative
           number = expect(:num).value.to_i
           Node.new(:state_count, slot, negative ? -number : number)
+        when "copy"
+          src = ident.value
+          arrow = advance
+          raise ParseError, "expected \"->\", got #{arrow&.type}:#{arrow&.value}" unless arrow&.value == "->"
+
+          dst = ident.value
+          Node.new(:state_copy, src, dst)
+        when "eq"
+          slot = ident.value
+          punct("=")
+          value = unquote(expect(:str).value)
+          Node.new(:state_eq, slot, value)
         when "switch"
           slot = ident.value
           punct("{")

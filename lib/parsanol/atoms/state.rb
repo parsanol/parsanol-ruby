@@ -108,6 +108,13 @@ module Parsanol
 
       attr_reader :slot, :arms, :default
 
+      # Resolve an arm/default rule name to its atom through the
+      # compiler resolver (#1001: the serializer needs the resolved
+      # target atom to emit its wire id).
+      def resolve(rule_name)
+        @resolver.call(rule_name)
+      end
+
       def try(source, context, consume_all)
         mark_unsafe(context)
         current = lookup(context, @slot)
@@ -342,6 +349,69 @@ module Parsanol
 
       def to_s_inner(_prec)
         "count(#{@slot}=#{@value})"
+      end
+    end
+
+    # Copies a state slot's value into another slot (#1002), consuming
+    # nothing. Any slot value kind (text, stack, counter) is copied
+    # verbatim. A missing source fails the atom without mutating the
+    # destination — the save/restore pattern for nested delimiters.
+    class StateCopy < StateBase
+      def initialize(src, dst)
+        super()
+        @src = src.to_sym
+        @dst = dst.to_sym
+      end
+
+      attr_reader :src, :dst
+
+      def try(source, context, _consume_all)
+        mark_unsafe(context)
+        value = lookup(context, @src)
+        if value.nil?
+          return context.err(self, source, "copy(#{@src}): unset source")
+        end
+
+        context.captures[@dst] = value
+        [true, ""]
+      end
+
+      def to_s_inner(_prec)
+        "copy #{@src}->#{@dst}"
+      end
+    end
+
+    # Zero-width text equality predicate (#1002): succeeds when the
+    # scalar text slot equals the literal, fails otherwise. A missing
+    # slot or a slot holding another kind (stack/counter) fails without
+    # mutating state.
+    class StateEq < StateBase
+      def initialize(slot, value)
+        super()
+        @slot = slot.to_sym
+        @value = value
+      end
+
+      attr_reader :slot, :value
+
+      def try(source, context, _consume_all)
+        mark_unsafe(context)
+        current = lookup(context, @slot)
+        if current.nil?
+          return context.err(self, source, "eq(#{@slot}): unset slot")
+        end
+        unless current.is_a?(String)
+          return context.err(self, source, "eq(#{@slot}) on a non-text slot")
+        end
+        unless current == @value
+          return context.err(self, source, "eq(#{@slot})=#{@value.inspect} (was #{current.inspect})")
+        end
+
+        [true, ""]
+      end
+
+      def to_s_inner(_prec)
+        "eq(#{@slot}=#{@value})"
       end
     end
 

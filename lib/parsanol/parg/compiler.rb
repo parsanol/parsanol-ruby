@@ -1116,6 +1116,12 @@ module Parsanol
         when :state_count
           @dynamic = true
           Atoms::StateCount.new(node.a.to_sym, node.b)
+        when :state_copy
+          @dynamic = true
+          Atoms::StateCopy.new(node.a.to_sym, node.b.to_sym)
+        when :state_eq
+          @dynamic = true
+          Atoms::StateEq.new(node.a.to_sym, node.b)
         when :state_match
           @dynamic = true
           Atoms::StateMatch.new(node.a.to_sym)
