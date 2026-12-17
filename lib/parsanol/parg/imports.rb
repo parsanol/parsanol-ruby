@@ -85,6 +85,8 @@ module Parsanol
         when :pred
           Node.new(:pred, node.a, copy(node.b, prefix), node.c)
         when :cap then Node.new(:cap, node.a, copy(node.b, prefix))
+        when :state_push
+          Node.new(:state_push, node.a, node.b.is_a?(Node) ? copy(node.b, prefix) : node.b)
         # A qualified reference (`other.rule`) already names its own
         # imported grammar — prefixing would double-qualify it
         # (cross-import references compose: the other grammar's rules

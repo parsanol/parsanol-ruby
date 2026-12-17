@@ -122,6 +122,229 @@ module Parsanol
       end
     end
 
+    # Appends a state stack/queue entry (#994). Same two forms as
+    # StateSet: a literal value (always succeeds, consumes nothing) or
+    # an inline expression whose consumed text is pushed. A slot of
+    # another kind (text/counter) fails the atom.
+    class StatePush < StateBase
+      def initialize(slot, value: nil, atom: nil)
+        super()
+        @slot = slot
+        @value = value
+        @atom = atom
+      end
+
+      attr_reader :slot, :value, :atom
+
+      def try(source, context, _consume_all)
+        mark_unsafe(context)
+        current = lookup(context, @slot)
+        unless current.nil? || current.is_a?(Array)
+          return context.err(self, source, "push(#{@slot}) on a non-stack slot")
+        end
+
+        items = current || []
+        if @atom.nil?
+          context.captures[@slot] = items + [@value]
+          return [true, ""]
+        end
+
+        start = source.bytepos
+        outcome = @atom.apply(source, context, false)
+        return outcome unless outcome.first
+
+        span = source.input.byteslice(start, source.bytepos - start)
+        context.captures[@slot] = items + [span]
+        outcome
+      end
+
+      def to_s_inner(_prec)
+        "push #{@slot}=#{@value || '…'}"
+      end
+    end
+
+    # Shared matching for the stack/queue consumers: matches the
+    # selected stack entry verbatim at the position (the StateMatch
+    # comparison), returns the matched slice and advances.
+    class StateStackConsume < StateBase
+      def initialize(slot)
+        super()
+        @slot = slot
+      end
+
+      attr_reader :slot
+
+      private
+
+      def stack_of(context)
+        current = lookup(context, @slot)
+        return current if current.is_a?(Array) && !current.empty?
+
+        nil
+      end
+
+      def match_text(source, context, text)
+        unless text.is_a?(String)
+          return context.err(self, source, "#{op_name}(#{@slot}) is not text")
+        end
+
+        bytes = text.bytesize
+        actual = source.peek(bytes)
+        unless actual == text
+          return context.err(self, source, "#{op_name}(#{@slot}) mismatch")
+        end
+
+        source.bytepos += bytes
+        [true, actual]
+      end
+    end
+
+    # Matches and removes the stack's TOP (most recently pushed) entry.
+    class StatePop < StateStackConsume
+      def try(source, context, _consume_all)
+        mark_unsafe(context)
+        stack = stack_of(context)
+        return context.err(self, source, "pop(#{@slot}): empty or non-stack") if stack.nil?
+
+        success, actual = match_text(source, context, stack.last)
+        return [false, actual] unless success
+
+        context.captures[@slot] = stack[0...-1]
+        [true, actual]
+      end
+
+      def to_s_inner(_prec)
+        "pop(#{@slot})"
+      end
+
+      private
+
+      def op_name = "pop"
+    end
+
+    # Matches the stack's TOP without removing it.
+    class StatePeek < StateStackConsume
+      def try(source, context, _consume_all)
+        mark_unsafe(context)
+        stack = stack_of(context)
+        return context.err(self, source, "peek(#{@slot}): empty or non-stack") if stack.nil?
+
+        match_text(source, context, stack.last)
+      end
+
+      def to_s_inner(_prec)
+        "peek(#{@slot})"
+      end
+
+      private
+
+      def op_name = "peek"
+    end
+
+    # Matches and removes the OLDEST pushed entry — FIFO queue order
+    # (the heredoc resolution order).
+    class StateShift < StateStackConsume
+      def try(source, context, _consume_all)
+        mark_unsafe(context)
+        stack = stack_of(context)
+        return context.err(self, source, "shift(#{@slot}): empty or non-stack") if stack.nil?
+
+        success, actual = match_text(source, context, stack.first)
+        return [false, actual] unless success
+
+        context.captures[@slot] = stack[1..] || []
+        [true, actual]
+      end
+
+      def to_s_inner(_prec)
+        "shift(#{@slot})"
+      end
+
+      private
+
+      def op_name = "shift"
+    end
+
+    # Shared counter access: absent reads as zero; a slot of another
+    # kind (text/stack) fails.
+    class StateCounterBase < StateBase
+      def initialize(slot)
+        super()
+        @slot = slot
+      end
+
+      attr_reader :slot
+
+      private
+
+      def counter_value(context)
+        current = lookup(context, @slot)
+        return 0 if current.nil?
+        return current if current.is_a?(Integer)
+
+        nil
+      end
+    end
+
+    # Increments the integer counter slot (zero-width, always succeeds
+    # on a counter/absent slot).
+    class StateInc < StateCounterBase
+      def try(source, context, _consume_all)
+        mark_unsafe(context)
+        current = counter_value(context)
+        return context.err(self, source, "inc(#{@slot}) on a non-counter slot") if current.nil?
+
+        context.captures[@slot] = current + 1
+        [true, ""]
+      end
+
+      def to_s_inner(_prec)
+        "inc(#{@slot})"
+      end
+    end
+
+    # Decrements the integer counter slot (zero-width).
+    class StateDec < StateCounterBase
+      def try(source, context, _consume_all)
+        mark_unsafe(context)
+        current = counter_value(context)
+        return context.err(self, source, "dec(#{@slot}) on a non-counter slot") if current.nil?
+
+        context.captures[@slot] = current - 1
+        [true, ""]
+      end
+
+      def to_s_inner(_prec)
+        "dec(#{@slot})"
+      end
+    end
+
+    # Zero-width assertion that the integer counter equals a value
+    # (absent reads as zero).
+    class StateCount < StateCounterBase
+      def initialize(slot, value)
+        super(slot)
+        @value = value
+      end
+
+      attr_reader :value
+
+      def try(source, context, _consume_all)
+        mark_unsafe(context)
+        current = counter_value(context)
+        return context.err(self, source, "count(#{@slot}) on a non-counter slot") if current.nil?
+        unless current == @value
+          return context.err(self, source, "count(#{@slot})=#{@value} (was #{current})")
+        end
+
+        [true, ""]
+      end
+
+      def to_s_inner(_prec)
+        "count(#{@slot}=#{@value})"
+      end
+    end
+
     # A foreign atom: a class resolved from the artifact's customs
     # binding at compile time. The instance runs as-is on the Ruby
     # engine; the serialized tag carries the binding so any runtime can
