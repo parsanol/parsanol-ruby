@@ -61,7 +61,7 @@ RSpec.describe "PARG runtime state and customs (#129)" do
           t = ((set m = "a") (state m) 1*%x61-7A) as t
         }
       G
-      expect(art.parse("t", "ab")[:t].to_s).to eq("b")
+      expect(art.parse("t", "ab")[:t].to_s).to eq("ab")
     end
   end
 
