@@ -756,7 +756,20 @@ state brace: counter   # integer counter slot (inc / dec / count)
   consumes it (the block close).
 - `switch slot { "value" -> rule _ -> rule }` dispatches to a rule by the
   slot's current value; `_` is the default arm (a `switch` without a matching
-  arm or default fails).
+  arm or default fails). Arm targets resolve in every runtime, including
+  capture-bearing rules (which are never Named-wrapped).
+
+### Slot copy and text equality: `copy`, `eq`
+
+- `copy src -> dst` copies the source slot's value verbatim into the
+  destination slot, consuming nothing (any slot kind — text, stack or counter
+  — copies as-is). A missing source fails the atom without mutating the
+  destination. The save/restore idiom for nested delimiters:
+  `copy delim -> saved ( set delim = "(" ) … ( copy saved -> delim )`.
+- `eq slot = "literal"` is a zero-width assertion that the scalar text slot
+  equals the literal; it fails otherwise. An unset slot or a slot of another
+  kind (stack/counter) fails without mutating state. Compare with
+  `count slot = N` for counters.
 
 ### Stack/queue slots: `push`, `pop`, `peek`, `shift`
 
@@ -829,7 +842,7 @@ every alternative and reports:
 
 > **Runtime-state boundary.** Artifacts whose envelope carries
 > `"dynamic": true` — grammars using the state atoms (`set`/`state`/`switch`,
-> `push`/`pop`/`peek`/`shift`, `inc`/`dec`/`count`) or `custom` bindings —
+> `push`/`pop`/`peek`/`shift`, `inc`/`dec`/`count`, `copy`/`eq`) or `custom` bindings —
 > evaluate state atomically in both the Ruby interpreter and the Rust native
 > engine (the portable atoms carry the state machines). `custom` bindings are
 > Ruby-tier: the Rust engine aborts loudly when it reaches a `CustomRef`, and

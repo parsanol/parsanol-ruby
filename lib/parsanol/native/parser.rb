@@ -315,6 +315,57 @@ module Parsanol
           when Parsanol::Atoms::Ignored
             output << "[:ignored, "
             append_atom_structure(atom.wrapped_atom, visited, output) << "]"
+          # PARG state atoms: their slot/value/arm payload distinguishes
+          # the wire JSON; without it every state-atom grammar shared one
+          # structure hash and GRAMMAR_CACHE served a stale grammar
+          # (parsanol-rs#1001).
+          when Parsanol::Atoms::StateSet
+            output << "[:state_set, " << atom.slot.to_s.inspect << ", " << atom.value.inspect << ", "
+            if atom.atom
+              append_atom_structure(atom.atom, visited, output)
+            else
+              output << "nil"
+            end
+            output << "]"
+          when Parsanol::Atoms::StatePush
+            output << "[:state_push, " << atom.slot.to_s.inspect << ", " << atom.value.inspect << ", "
+            if atom.atom
+              append_atom_structure(atom.atom, visited, output)
+            else
+              output << "nil"
+            end
+            output << "]"
+          when Parsanol::Atoms::StatePop
+            output << "[:state_pop, " << atom.slot.to_s.inspect << "]"
+          when Parsanol::Atoms::StatePeek
+            output << "[:state_peek, " << atom.slot.to_s.inspect << "]"
+          when Parsanol::Atoms::StateShift
+            output << "[:state_shift, " << atom.slot.to_s.inspect << "]"
+          when Parsanol::Atoms::StateInc
+            output << "[:state_inc, " << atom.slot.to_s.inspect << "]"
+          when Parsanol::Atoms::StateDec
+            output << "[:state_dec, " << atom.slot.to_s.inspect << "]"
+          when Parsanol::Atoms::StateCount
+            output << "[:state_count, " << atom.slot.to_s.inspect << ", " << atom.value.inspect << "]"
+          when Parsanol::Atoms::StateCopy
+            output << "[:state_copy, " << atom.src.to_s.inspect << ", " << atom.dst.to_s.inspect << "]"
+          when Parsanol::Atoms::StateEq
+            output << "[:state_eq, " << atom.slot.to_s.inspect << ", " << atom.value.inspect << "]"
+          when Parsanol::Atoms::StateMatch
+            output << "[:state_match, " << atom.slot.to_s.inspect << "]"
+          when Parsanol::Atoms::StateSwitch
+            output << "[:state_switch, " << atom.slot.to_s.inspect << ", "
+            atom.arms.keys.map(&:to_s).sort.each do |match|
+              rule = atom.arms[match] || atom.arms[match.to_sym]
+              output << match.inspect << "=>" << rule.to_s.inspect << "=>"
+              append_atom_structure(atom.resolve(rule.to_s), visited, output)
+              output << ","
+            end
+            if atom.default
+              output << "default=" << atom.default.to_s.inspect << "=>"
+              append_atom_structure(atom.resolve(atom.default.to_s), visited, output)
+            end
+            output << "]"
           else
             output << "[:unknown, " << atom.class.name.inspect << "]"
           end
