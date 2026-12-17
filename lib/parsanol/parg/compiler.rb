@@ -259,6 +259,7 @@ module Parsanol
           when :ref then return true if n.a == name
           when :alt, :seq then n.a.each { |b| return true if references_atom?(b, name) }
           when :cap, :pred then return true if references_atom?(n.b, name)
+          when :state_push then return true if n.b.is_a?(Node) && references_atom?(n.b, name)
           when :rep, :opt then return true if references_atom?(n.a, name)
           end
           false
@@ -345,6 +346,7 @@ module Parsanol
           when :ref then out << n.a if in_capture
           when :cap then walk.call(n.b, true)
           when :pred then walk.call(n.b, in_capture)
+          when :state_push then walk.call(n.b, in_capture) if n.b.is_a?(Node)
           when :alt, :seq then n.a.each { |child| walk.call(child, in_capture) }
           when :rep, :opt then walk.call(n.a, in_capture)
           end
@@ -358,6 +360,7 @@ module Parsanol
           when :ref then out << n.a
           when :alt, :seq then n.a.each { |child| walk.call(child) }
           when :cap, :pred then walk.call(n.b)
+          when :state_push then walk.call(n.b) if n.b.is_a?(Node)
           when :rep, :opt then walk.call(n.a)
           end
         end
@@ -880,6 +883,12 @@ module Parsanol
         when :opt then Node.new(:opt, substitute_refs(node.a, from, to))
         when :pred then Node.new(:pred, node.a, substitute_refs(node.b, from, to), node.c)
         when :cap then Node.new(:cap, node.a, substitute_refs(node.b, from, to))
+        when :state_push
+          if node.b.is_a?(Node)
+            Node.new(:state_push, node.a, substitute_refs(node.b, from, to))
+          else
+            node
+          end
         else node
         end
       end
@@ -1080,6 +1089,33 @@ module Parsanol
           else
             Atoms::StateSet.new(slot, atom: build_atom(value))
           end
+        when :state_push
+          @dynamic = true
+          slot = node.a.to_sym
+          value = node.b
+          if value.is_a?(String)
+            Atoms::StatePush.new(slot, value: value)
+          else
+            Atoms::StatePush.new(slot, atom: build_atom(value))
+          end
+        when :state_pop
+          @dynamic = true
+          Atoms::StatePop.new(node.a.to_sym)
+        when :state_peek
+          @dynamic = true
+          Atoms::StatePeek.new(node.a.to_sym)
+        when :state_shift
+          @dynamic = true
+          Atoms::StateShift.new(node.a.to_sym)
+        when :state_inc
+          @dynamic = true
+          Atoms::StateInc.new(node.a.to_sym)
+        when :state_dec
+          @dynamic = true
+          Atoms::StateDec.new(node.a.to_sym)
+        when :state_count
+          @dynamic = true
+          Atoms::StateCount.new(node.a.to_sym, node.b)
         when :state_match
           @dynamic = true
           Atoms::StateMatch.new(node.a.to_sym)
@@ -1481,6 +1517,7 @@ module Parsanol
         when :seq, :alt then node.a.each { |child| collect_tables(child) }
         when :rep, :opt then collect_tables(node.a)
         when :pred, :cap then collect_tables(node.b)
+        when :state_push then collect_tables(node.b) if node.b.is_a?(Node)
         end
       end
     end

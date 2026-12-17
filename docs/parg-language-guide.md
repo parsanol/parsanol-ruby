@@ -732,6 +732,84 @@ entry): it matches its input contiguously. References *inside* an atomic
 rule keep their own declarations' behavior. `atomic` is a reserved
 keyword.
 
+## Runtime state
+
+PARG carries per-parse mutable state slots alongside the grammar. Every state
+atom is data-only in the artifact and evaluates in both the Ruby interpreter
+and the Rust native engine. A declaration records the slot's intended kind
+(the kinds are not enforced statically — using an operation on a slot of
+another kind fails the parse at that position):
+
+```
+state fence: string    # scalar text/verbatim slot (set / state / switch)
+state q: stack         # stack/queue slot (push / pop / peek / shift)
+state brace: counter   # integer counter slot (inc / dec / count)
+```
+
+### Scalar slots: `set`, `state`, `switch`
+
+- `set slot = "literal"` writes a literal value (always succeeds, consumes
+  nothing). `set slot = ( expr )` matches `expr` at the position and stores
+  its consumed text — the block-delimiter idiom (`set fence = (3*%x60)`
+  remembers the opening fence).
+- `state slot` matches the slot's current value verbatim at the position and
+  consumes it (the block close).
+- `switch slot { "value" -> rule _ -> rule }` dispatches to a rule by the
+  slot's current value; `_` is the default arm (a `switch` without a matching
+  arm or default fails).
+
+### Stack/queue slots: `push`, `pop`, `peek`, `shift`
+
+A list slot holds pushed text values in push order (index 0 is oldest).
+
+- `push slot = "literal"` appends a literal (zero-width). `push slot = ( expr )`
+  matches `expr` and appends its consumed text.
+- `pop slot` matches the **top** (most recently pushed) value verbatim at the
+  position, consumes it, and removes it — LIFO.
+- `peek slot` matches the top value without removing it.
+- `shift slot` matches the **oldest** value verbatim, consumes it, and removes
+  it — FIFO queue order.
+
+The motivating case is Crystal heredoc resolution: each opener pushes its
+name on one line (multiple heredocs allowed), and the bodies after the newline
+resolve oldest-first:
+
+```
+state q: stack
+name = %x41-5A
+opener = ("<<-" push q = (name))
+body = ( text newline (shift q) newline )
+```
+
+All three consumers fail (without mutating) on an empty or non-stack slot, or
+when the input at the position is not the selected value verbatim.
+
+### Counter slots: `inc`, `dec`, `count`
+
+A counter slot is a shared integer; an absent slot reads as `0`.
+
+- `inc slot` / `dec slot` add/subtract one (zero-width; a non-counter slot
+  fails the atom).
+- `count slot = <int>` is a zero-width assertion that the counter equals the
+  signed integer; it fails otherwise. It composes with alternatives and
+  predicates like any atom (`!count brace = 0 ...`).
+
+The motivating case is the Tcl brace counter: `{` increments and `}` decrements
+a counter shared across string literals, tested after the last string:
+
+```
+state brace: counter
+open = ( "{" (inc brace) )
+close = ( "}" (dec brace) )
+script = ( 1*(line) (count brace = 0) )
+```
+
+### Rollback and caching
+
+State writes live in the capture store, so a failed branch rolls its stack,
+counter and scalar writes back with its captures. All state atoms are
+cache-unsafe: no enclosing composite that touches state is memoized.
+
 ## The lint (order-dependence and shadowing)
 
 ABNF and EBNF readers assume alternatives are interchangeable. Under PEG
@@ -750,12 +828,14 @@ every alternative and reports:
 ## The artifact
 
 > **Runtime-state boundary.** Artifacts whose envelope carries
-> `"dynamic": true` — grammars using the `state`/`set`/`switch` atoms or
-> `custom` bindings — ride the **Ruby engine only**. parsanol-rs and
-> @parsanol/wasm reject such artifacts loudly at the boundary (a
-> `dynamic` envelope never silently mis-parses). Flavor owners targeting
-> all three runtimes must keep those grammars Ruby-tier or split the
-> stateful rules out.
+> `"dynamic": true` — grammars using the state atoms (`set`/`state`/`switch`,
+> `push`/`pop`/`peek`/`shift`, `inc`/`dec`/`count`) or `custom` bindings —
+> evaluate state atomically in both the Ruby interpreter and the Rust native
+> engine (the portable atoms carry the state machines). `custom` bindings are
+> Ruby-tier: the Rust engine aborts loudly when it reaches a `CustomRef`, and
+> the Ruby runtime re-runs the parse with the bound class. Runtimes that do
+> not implement a state atom reject the unknown tag loudly rather than
+> matching it under the wrong rule.
 
 ```json
 {

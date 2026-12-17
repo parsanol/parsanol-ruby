@@ -106,6 +106,20 @@ module Parsanol
         serialize_scope(atom)
       when Parsanol::Atoms::StateSet
         serialize_state_set(atom)
+      when Parsanol::Atoms::StatePush
+        serialize_state_push(atom)
+      when Parsanol::Atoms::StatePop
+        serialize_state_pop(atom)
+      when Parsanol::Atoms::StatePeek
+        serialize_state_peek(atom)
+      when Parsanol::Atoms::StateShift
+        serialize_state_shift(atom)
+      when Parsanol::Atoms::StateInc
+        serialize_state_inc(atom)
+      when Parsanol::Atoms::StateDec
+        serialize_state_dec(atom)
+      when Parsanol::Atoms::StateCount
+        serialize_state_count(atom)
       when Parsanol::Atoms::StateMatch
         serialize_state_match(atom)
       when Parsanol::Atoms::StateSwitch
@@ -297,6 +311,40 @@ module Parsanol
         payload["value"] = atom.value
       end
       { "StateSet" => payload }
+    end
+
+    def serialize_state_push(atom)
+      payload = { "slot" => atom.slot.to_s }
+      if atom.atom
+        payload["expr"] = serialize_atom(atom.atom)
+      else
+        payload["value"] = atom.value
+      end
+      { "StatePush" => payload }
+    end
+
+    def serialize_state_pop(atom)
+      { "StatePop" => { "slot" => atom.slot.to_s } }
+    end
+
+    def serialize_state_peek(atom)
+      { "StatePeek" => { "slot" => atom.slot.to_s } }
+    end
+
+    def serialize_state_shift(atom)
+      { "StateShift" => { "slot" => atom.slot.to_s } }
+    end
+
+    def serialize_state_inc(atom)
+      { "StateInc" => { "slot" => atom.slot.to_s } }
+    end
+
+    def serialize_state_dec(atom)
+      { "StateDec" => { "slot" => atom.slot.to_s } }
+    end
+
+    def serialize_state_count(atom)
+      { "StateCount" => { "slot" => atom.slot.to_s, "value" => atom.value } }
     end
 
     def serialize_state_match(atom)

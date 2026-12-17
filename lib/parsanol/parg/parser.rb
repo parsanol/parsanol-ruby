@@ -29,6 +29,7 @@ module Parsanol
       STATE_KEYWORDS = %w[custom state].freeze
       KEYWORDS = %w[grammar as alt from_table column bindings render derive
                     preprocess entry table_lookup custom state set switch
+                    push pop peek shift inc dec count
                     skip until atomic capture].freeze
 
       def initialize(text)
@@ -627,15 +628,31 @@ module Parsanol
           # A string writes the literal; a bare name copies the matched
           # text of a capture (the block-delimiter pattern: set the slot
           # from what the opening delimiter matched).
-          value = if peek&.type == :str
-                    unquote(expect(:str).value)
-                  else
-                    punct("(")
-                    inner = parse_choice
-                    punct(")")
-                    inner
-                  end
+          value = parse_state_value
           Node.new(:set, slot, value)
+        when "push"
+          slot = ident.value
+          punct("=")
+          # Same two forms as set, appending onto the slot's stack/queue.
+          value = parse_state_value
+          Node.new(:state_push, slot, value)
+        when "pop"
+          Node.new(:state_pop, ident.value)
+        when "peek"
+          Node.new(:state_peek, ident.value)
+        when "shift"
+          Node.new(:state_shift, ident.value)
+        when "inc"
+          Node.new(:state_inc, ident.value)
+        when "dec"
+          Node.new(:state_dec, ident.value)
+        when "count"
+          slot = ident.value
+          punct("=")
+          negative = peek&.type == :punct && peek.value == "-"
+          advance if negative
+          number = expect(:num).value.to_i
+          Node.new(:state_count, slot, negative ? -number : number)
         when "switch"
           slot = ident.value
           punct("{")
@@ -679,6 +696,17 @@ module Parsanol
             name = "#{name}.#{advance.value}"
           end
           Node.new(:ref, name)
+        end
+      end
+
+      def parse_state_value
+        if peek&.type == :str
+          unquote(expect(:str).value)
+        else
+          punct("(")
+          inner = parse_choice
+          punct(")")
+          inner
         end
       end
 

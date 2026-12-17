@@ -271,6 +271,7 @@ module Parsanol
               walk.call(document.rules[name]) if document.rules.key?(name)
             when :alt, :seq then node.a.each { |child| walk.call(child) }
             when :cap, :pred then walk.call(node.b)
+            when :state_push then walk.call(node.b) if node.b.is_a?(Node)
             when :rep, :opt then walk.call(node.a)
             end
           end
@@ -360,6 +361,10 @@ module Parsanol
             node.a.each { |child| collect_captures(child, document, captures, seen, follow_refs: follow_refs) }
           when :pred
             collect_captures(node.b, document, captures, seen, follow_refs: follow_refs)
+          when :state_push
+            if node.b.is_a?(Node)
+              collect_captures(node.b, document, captures, seen, follow_refs: follow_refs)
+            end
           when :rep, :opt
             collect_captures(node.a, document, captures, seen, follow_refs: follow_refs)
           end
@@ -458,6 +463,8 @@ module Parsanol
             node.a.each { |child| walk(child, seen, under_rep: under_rep, inside: inside) }
           when :pred
             walk(node.b, seen, under_rep: under_rep, inside: inside)
+          when :state_push
+            walk(node.b, seen, under_rep: under_rep, inside: inside) if node.b.is_a?(Node)
           when :rep
             walk(node.a, seen, under_rep: true, inside: inside)
           when :opt
@@ -499,6 +506,7 @@ module Parsanol
             case kind
             when :rep, :opt then [node.a]
             when :pred, :cap then [node.b]
+            when :state_push then node.b.is_a?(Node) ? [node.b] : []
             when :seq, :alt then node.a
             else []
             end
@@ -558,6 +566,8 @@ module Parsanol
             node.a.each { |child| collect_refs(child, document, seen, counts) }
           when :cap, :pred
             collect_refs(node.b, document, seen, counts)
+          when :state_push
+            collect_refs(node.b, document, seen, counts) if node.b.is_a?(Node)
           when :rep, :opt
             collect_refs(node.a, document, seen, counts)
           end
