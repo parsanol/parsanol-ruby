@@ -29,7 +29,7 @@ module Parsanol
       STATE_KEYWORDS = %w[custom state].freeze
       KEYWORDS = %w[grammar as alt from_table column bindings render derive
                     preprocess entry table_lookup custom state set switch
-                    push pop peek shift inc dec count copy eq
+                    push pop peek shift inc dec count
                     skip until atomic capture].freeze
 
       def initialize(text)
@@ -654,17 +654,25 @@ module Parsanol
           number = expect(:num).value.to_i
           Node.new(:state_count, slot, negative ? -number : number)
         when "copy"
-          src = ident.value
-          arrow = advance
-          raise ParseError, "expected \"->\", got #{arrow&.type}:#{arrow&.value}" unless arrow&.value == "->"
+          if state_op_shape?(:copy)
+            src = ident.value
+            arrow = advance
+            raise ParseError, "expected \"->\", got #{arrow&.type}:#{arrow&.value}" unless arrow&.value == "->"
 
-          dst = ident.value
-          Node.new(:state_copy, src, dst)
+            dst = ident.value
+            Node.new(:state_copy, src, dst)
+          else
+            identifier_ref(token)
+          end
         when "eq"
-          slot = ident.value
-          punct("=")
-          value = unquote(expect(:str).value)
-          Node.new(:state_eq, slot, value)
+          if state_op_shape?(:eq)
+            slot = ident.value
+            punct("=")
+            value = unquote(expect(:str).value)
+            Node.new(:state_eq, slot, value)
+          else
+            identifier_ref(token)
+          end
         when "switch"
           slot = ident.value
           punct("{")
@@ -699,16 +707,30 @@ module Parsanol
           raise ParseError,
                 "#{token.value.inspect} is a keyword and cannot be referenced"
         else
-          name = token.value
-          # Dotted cross-grammar references: `use cen_cenelec` makes
-          # cen_cenelec.identifier addressable.
-          while peek&.type == :punct && peek.value == "." &&
-              @tokens[@pos + 1]&.type == :ident
-            advance
-            name = "#{name}.#{advance.value}"
-          end
-          Node.new(:ref, name)
+          identifier_ref(token)
         end
+      end
+
+      # A state-op keyword used as a plain rule name (`eq = "="`, `eq / colon`)
+      # stays a rule reference: only the full operator shape is the keyword.
+      def state_op_shape?(kind)
+        nxt = peek
+        after = @tokens[@pos + 1]
+        return false unless nxt&.type == :ident
+
+        kind == :eq ? after&.type == :punct && after&.value == "=" : after&.value == "->"
+      end
+
+      def identifier_ref(token)
+        name = token.value
+        # Dotted cross-grammar references: `use cen_cenelec` makes
+        # cen_cenelec.identifier addressable.
+        while peek&.type == :punct && peek.value == "." &&
+            @tokens[@pos + 1]&.type == :ident
+          advance
+          name = "#{name}.#{advance.value}"
+        end
+        Node.new(:ref, name)
       end
 
       def parse_state_value

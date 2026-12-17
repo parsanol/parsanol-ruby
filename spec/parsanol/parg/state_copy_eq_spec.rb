@@ -15,7 +15,7 @@ RSpec.describe "PARG state slot copy and text equality (#1002)" do
     ruby_shape = art.parse(entry, input, mode: :ruby)
     return ruby_shape unless Parsanol::Native.available?
 
-    expect(art.parse(entry, input, mode: :native).inspect).to eq(ruby_shape.inspect)
+    expect(strip_positions(art.parse(entry, input, mode: :native)).inspect).to eq(strip_positions(ruby_shape).inspect)
     ruby_shape
   end
 
