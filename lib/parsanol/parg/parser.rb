@@ -61,9 +61,13 @@ module Parsanol
           when "test" then parse_test(document)
           when "tables" then parse_tables(document)
           else
-            raise ParseError,
-                  "expected a section (grammar/entry/bindings/preprocess/test/tables), " \
-                  "got #{section.value.inspect} at offset #{section.offset}"
+            expected = %w[grammar entry bindings preprocess render derive test use tables]
+            raise ParseError.new(
+              "expected a section (#{expected.join('/')}), " \
+              "got #{section.value.inspect} at offset #{section.offset}",
+              section.offset,
+              expected: expected,
+            )
           end
           skip_newlines
         end
@@ -71,6 +75,8 @@ module Parsanol
         document.own_entries = document.entries.keys
         document
       end
+
+      EXPRESSION_EXPECTED = %w[literal character-class group rule-reference].freeze
 
       private
 
@@ -229,9 +235,11 @@ module Parsanol
         token = advance
         if token.nil? || token.type != type || (value && token.value != value)
           found = token ? "#{token.type}:#{token.value.inspect}" : "EOF"
+          hint = (value ? value.inspect : type).to_s
           raise ParseError.new(
             "expected #{value ? value.inspect : type}, got #{found}",
             token&.offset || @tokens.last&.offset,
+            expected: [hint],
           )
         end
         token
@@ -603,16 +611,46 @@ module Parsanol
 
       def parse_primary
         token = advance
-        raise ParseError.new("unexpected end of input", @tokens.last&.offset) if token.nil?
+        if token.nil?
+          raise ParseError.new("unexpected end of input", @tokens.last&.offset,
+                               expected: EXPRESSION_EXPECTED)
+        end
 
         case token.type
         when :str, :sstr then Node.new(:lit, unquote(token.value), false)
         when :istr then Node.new(:lit, unquote(token.value), true)
         when :hex then parse_hex(token.value)
         when :category then Node.new(:category, token.value[3..-2])
+        when :named_class then Node.new(:named_class, token.value[3..-2])
+        when :shorthand then Node.new(:shorthand, token.value[1])
+        when :boundary then Node.new(:boundary, token.value[1] == "b")
+        when :fold, :unfold
+          fold_node(parse_primary, token.type == :fold, token.offset)
         when :punct then parse_punctuated(token)
         when :ident then parse_ident(token)
-        else raise ParseError.new("unexpected token #{token.type}:#{token.value}", token&.offset)
+        else
+          raise ParseError.new("unexpected token #{token.type}:#{token.value}", token&.offset,
+                               expected: EXPRESSION_EXPECTED)
+        end
+      end
+
+      # `%i` / `%s` prefix a literal or class-like primary and set (or
+      # clear) its case-fold flag — the explicit fold control
+      # (parsanol-ruby#642). The dedicated `%i"..."` istring stays the
+      # literal spelling; this path covers classes, general categories,
+      # named classes and shorthand classes (nesting composes: the
+      # innermost prefix wins).
+      def fold_node(node, fold, offset)
+        case node.kind
+        when :lit
+          Node.new(:lit, node.a, fold)
+        when :class, :category, :named_class, :shorthand
+          Node.new(node.kind, node.a, fold ? true : nil)
+        else
+          raise ParseError.new(
+            "case-fold prefix applies to a literal or character class, " \
+            "got #{node.kind.inspect}", offset
+          )
         end
       end
 

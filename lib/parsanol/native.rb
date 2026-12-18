@@ -270,7 +270,26 @@ module Parsanol
       # native serializer cannot express (e.g. custom atoms). For
       # pre-serialized JSON grammars the native message is wrapped in a
       # Parsanol::ParseFailed directly.
-      NATIVE_POS_MARKER = /\n@@parsanol_pos:(\d+)\z/
+      NATIVE_POS_MARKER = /\n@@parsanol_pos:(\d+)/
+      # Structured diagnostic marker (parsanol-ruby#646 /
+      # parsanol-rs#1010): one compact JSON line after the position
+      # marker. Stripped before the cause is built; attached to the
+      # raised ParseFailed as `#diagnostic`.
+      NATIVE_DIAG_MARKER = /\n@@parsanol_diag:(\{[^\n]*\})\z/
+
+      # Strip the structured-diagnostic marker from a native error
+      # message, returning [stripped_message, diagnostic_or_nil].
+      def extract_diagnostic_marker(message)
+        return [message, nil] unless (diag_json = message[NATIVE_DIAG_MARKER, 1])
+
+        stripped = message.sub(NATIVE_DIAG_MARKER, "")
+        diagnostic = begin
+          Parsanol::ParseDiagnostic.from_engine(JSON.parse(diag_json))
+        rescue JSON::ParserError
+          nil
+        end
+        [stripped, diagnostic]
+      end
 
       def raise_native_parse_error(error, grammar, input)
         # Native diagnostics: the Rust tracker reports the deepest
@@ -285,7 +304,7 @@ module Parsanol
         # as long as anything downstream retains it, and callers that
         # rescue-and-collect (pubid's flavor dispatcher) retain millions
         # across long parses (#123).
-        message = error.message
+        message, diagnostic = extract_diagnostic_marker(error.message)
         if parsanol_grammar && (pos_str = message[NATIVE_POS_MARKER, 1])
           # The interpreter reparse exists to RECOVER grammars the
           # native tier cannot express (Dynamic/CustomRef atoms —
@@ -304,7 +323,7 @@ module Parsanol
           pos = pos_str.to_i
           msg = message.sub(NATIVE_POS_MARKER, "")
           cause = Parsanol::Cause.new(msg, source, pos)
-          raise Parsanol::ParseFailed.new(cause.to_s, cause), cause: nil
+          raise Parsanol::ParseFailed.new(cause.to_s, cause, diagnostic: diagnostic), cause: nil
         end
 
         if parsanol_grammar
@@ -318,7 +337,12 @@ module Parsanol
           success, value = grammar.run_with_context(source, reporter, true)
           return grammar.finalize_result(value) if success
 
-          value.raise
+          begin
+            value.raise
+          rescue Parsanol::ParseFailed => e
+            e.attach_diagnostic(diagnostic) if diagnostic
+            raise
+          end
         end
 
         # Same capture-string extraction as above; `cause: nil` keeps the
@@ -329,12 +353,12 @@ module Parsanol
           cause = Parsanol::Cause.new(
             message.sub(NATIVE_POS_MARKER, ""), source, pos_str.to_i
           )
-          raise Parsanol::ParseFailed.new(cause.to_s, cause), cause: nil
+          raise Parsanol::ParseFailed.new(cause.to_s, cause, diagnostic: diagnostic), cause: nil
         end
 
         source = Parsanol::Source.new(input)
         cause = Parsanol::Cause.new(message, source, source.bytepos)
-        raise Parsanol::ParseFailed.new(cause.to_s, cause), cause: nil
+        raise Parsanol::ParseFailed.new(cause.to_s, cause, diagnostic: diagnostic), cause: nil
       end
 
       # Pre-serialized JSON grammar path (library authors with cached JSON).
@@ -456,7 +480,7 @@ module Parsanol
       NATIVE_RECURSION_LIMIT = /\A(?:Recursion limit exceeded\b|Maximum recursion depth \(\d+\) exceeded)/
 
       def raise_compatible_parse_error(error, input)
-        message = error.message
+        message, diagnostic = extract_diagnostic_marker(error.message)
         position = message[NATIVE_POS_MARKER, 1].to_i
         cause = Parsanol::Cause.new(message.sub(NATIVE_POS_MARKER, ""),
                                     Parsanol::Source.new(input), position)
@@ -465,7 +489,7 @@ module Parsanol
                   else
                     Parsanol::ParseFailed
                   end
-        raise failure.new(cause.to_s, cause), cause: nil
+        raise failure.new(cause.to_s, cause, diagnostic: diagnostic), cause: nil
       end
 
       # Reference-walker path (TODO.sota/8 B1): the plain recursive

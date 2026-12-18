@@ -129,6 +129,13 @@ it like hand-written PARG.
 | `%x41` | one byte 0x41 |
 | `%x41-5A` | one byte in the range 0x41–0x5A |
 | `%x0D.0A` | a sequence of bytes: 0x0D then 0x0A |
+| `%p{L}` | a Unicode general-category class (`GENERAL_CATEGORIES` codes) |
+| `\w` `\W` | Unicode word class / its complement (see [Character classes](#character-classes)) |
+| `\d` `\D` | Unicode decimal digits `\p{Nd}` / its complement |
+| `\s` `\S` | Unicode `White_Space` / its complement |
+| `%c{name}` | named character class (see [Character classes](#character-classes)) |
+| `\b` `\B` | word-boundary predicate over the documented `\w` set (zero-width) |
+| `%i X` / `%s X` | prefix a literal or class-like primary: force case-insensitive / case-sensitive |
 
 String escapes: `\"`, `\\`, `\n`, `\t`, `\r`.
 
@@ -305,19 +312,26 @@ Parsanol is **Unicode-native by destination, byte-exact by contract**:
 
 - The wire (PARSANOL-SHAPE-v2) fixes **byte offsets and byte lengths**;
   rendered columns are character counts. Every engine agrees byte-for-byte.
-- String literals already match UTF-8 byte sequences exactly — multibyte
+- String literals match UTF-8 byte sequences exactly — multibyte
   literals, CJK, emoji work today.
-- On the roadmap, in tiers, each gated by a unicode corpus (CJK, emoji
-  ZWJ sequences, combining marks, RTL, astral plane) replayed
-  byte-identically across Ruby, Rust, wasm and TypeScript:
+- The three U1–U3 tiers shipped (rs#297) and replay byte-identically
+  across Ruby, Rust (walker + VM), wasm and TypeScript:
   - **U1 — correctness floor**: `.` and negated classes advance by
-    codepoint (never split one); columns become character-based.
+    codepoint (never split one); columns are character-based.
   - **U2 — folding**: `%i` uses Unicode simple case folding, the same
     table in every engine.
-  - **U3 — classes**: `\w`, `\d` and general categories from shared
-    tables, feature-gated on wasm for payload size.
-
-*Tracked in parsanol-rs (unicode-native engines).*
+  - **U3 — classes**: general categories (`%p{L}`, `%p{Nd}`, …) from
+    shared tables.
+- **Unicode classes and boundaries** (parsanol-ruby#642): the
+  `\w`/`\d`/`\s` shorthands, `%c{…}` named classes, the `\b`/`\B`
+  word-boundary predicate, behind-guards over categories and multi-class
+  sets, and explicit `%i`/`%s` fold controls on classes — see
+  [Character classes](#character-classes) and [Behind-guards](#behind-guards).
+  The pattern strings in the guide ARE the cross-engine contract; each
+  engine evaluates the same Unicode properties from its own Unicode
+  tables (Ruby onigmo vs Rust `regex-syntax`), so table-version drift is
+  confined to the newest assigned code points (the artifact's
+  `unicode_tables` stamp records the compiling engine's table source).
 
 ### Behind-guards
 
@@ -329,23 +343,181 @@ consume nothing — the flank guards for intraword constraints
 emph = ( !< ALPHA "*" 1*( !star ANY ) "*" ) as emph
 ```
 
-- a **character-class body** (or builtin class reference) compiles to
-  the end-anchored flanking regex — the class must (not) match the
-  text ending at the position
+The body must be a bounded class-like expression:
+
+- a **character-class body**, a **general category** (`%p{L}` /
+  `%p{N}`), a **named class** (`%c{letter}`), a **shorthand class**
+  (`\w` / `\d` / `\s` / negations), or a builtin class reference
+  compiles to the end-anchored flanking regex — the class must (not)
+  match the text ending at the position
+- a **multi-class set** is accepted: an alternation of single-codepoint
+  classes (`!< (%p{L} / %x30-39)`) or a fixed sequence of classes
+  (`&< %x0D.0A`) compiles to the same end-anchored regex
 - a **case-sensitive literal** compiles to the fixed byte window;
-  case-insensitive literals compile to an `(?i:…)` regex
-- anything else (rule references included) is a compile error — a
-  behind-window over an arbitrary rule has no bounded expression
+  case-insensitive literals compile to an `(?i:…)` regex; a `%i`-folded
+  class (`!< %i%x41-5A`) compiles to `(?i:[...])`
+- **raw adjacent text**: behind-guards (and the `\b`/`\B` predicate)
+  are never moved by injected skip trivia — no skip is injected before
+  them
+- anything else (a rule reference that is not a builtin class, a
+  repetition, a nested predicate) is a compile error — a behind-window
+  over an arbitrary rule has no bounded expression
 
 ### Character classes
 
-A character class is a hex range — `%x5f` (one code point),
-`%x21-2f` (a range) — or an **alternation of ranges**:
-`(%x21-2f / %x3a-40 / %x5b-60 / %x7b-7e)` is the punctuation set.
+A hex class is `%x5f` (one code point), `%x21-2f` (a range), or an
+**alternation of ranges**: `(%x21-2f / %x3a-40 / %x5b-60 / %x7b-7e)` is
+the punctuation set. `%p{L}` is a general category (`GENERAL_CATEGORIES`).
 `[ … ]` is NOT a class: it is the **optional** form. Brackets whose
 elements are all classes fail compilation with the alternation
 spelling in the message (an optional sequence of single-character
 classes can match empty, and captures over it yield nil).
+
+#### Unicode shorthand classes
+
+Shorthand classes match one code point from a **documented Unicode set**
+(parsanol-ruby#642). The pattern string below IS the cross-engine
+definition — both compilers emit it verbatim and both engines evaluate
+the same Unicode properties:
+
+| Shorthand | Set |
+|---|---|
+| `\w` | `[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]` — the UTS#18 word set (letters, combining marks, numbers, connector punctuation like `_`, join controls) |
+| `\W` | `[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]` |
+| `\d` | `[\p{Nd}]` — decimal numbers (ASCII `0-9` plus Arabic-Indic, Devanagari, …) |
+| `\D` | `[^\p{Nd}]` |
+| `\s` | `[\p{White_Space}]` — the Unicode White_Space property |
+| `\S` | `[^\p{White_Space}]` |
+
+`\w` includes combining marks: `e` followed by U+0301 is one continuous
+word run. `%x30-39` remains the ASCII-only digit class — choose `\d`
+only when every Unicode decimal digit is intended.
+
+#### Named character classes: `%c{name}`
+
+Named classes are a documented vocabulary of Unicode sets, emitted as
+the same property patterns:
+
+| Name | Pattern | Meaning |
+|---|---|---|
+| `word` | `\w` set | `[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]` |
+| `digit` | `\d` set | `[\p{Nd}]` |
+| `space` | `\s` set | `[\p{White_Space}]` |
+| `alpha` | `[\p{Alphabetic}]` | Alphabetic property |
+| `alnum` | `[\p{Alphabetic}\p{Nd}]` | Alphabetic ∪ decimal numbers |
+| `letter` | `[\p{L}]` | general category L |
+| `upper` | `[\p{Lu}]` | uppercase letters |
+| `lower` | `[\p{Ll}]` | lowercase letters |
+| `title` | `[\p{Lt}]` | titlecase letters |
+| `mark` | `[\p{M}]` | combining marks |
+| `number` | `[\p{N}]` | all numbers |
+| `punct` | `[\p{P}]` | punctuation |
+| `symbol` | `[\p{S}]` | symbols |
+| `separator` | `[\p{Z}]` | separators |
+| `control` | `[\p{Cc}]` | control characters |
+| `blank` | `[\p{Zs}\t]` | space separators + tab |
+| `xdigit` | `[0-9A-Fa-f]` | ASCII hexadecimal digits |
+| `ascii` | `[\x00-\x7f]` | ASCII |
+| `any` | `[\x00-\u{10ffff}]` | every code point |
+
+An unknown name is a compile error naming it
+(`unknown named character class %c{nope}`).
+
+#### Word boundary: `\b` / `\B`
+
+`\b` and `\B` are zero-width predicates consuming nothing (yielding
+nil). At a position `p`, let `left` be the code point ending at `p` and
+`right` the code point starting at `p` (out-of-input counts as non-word):
+
+```
+boundary holds  iff  word(left) != word(right)      # \b asserts it
+\B asserts the negation:  word(left) == word(right)
+```
+
+`word(c)` is the documented `\w` set above — identical in the Ruby
+atom, the Rust walker, and the Rust bytecode VM:
+
+- `\b %i"if" \b` accepts `if` / `IF`, rejects `iffy`, ` if`, `if `
+- combining marks stay in the word run: `\b %x65 \B %x301 \b` accepts
+  `e` + U+0301 (no boundary between `e` and the mark)
+- CJK is word: `\b %i"日本" \b` accepts `日本`, rejects `日本語`
+- astral non-word code points bound words: `%x61 \b %x1F600` accepts
+  `a😀`; `\b %x1F600 \b` rejects `😀` (non-word on both sides)
+- at input start before a word `\b` succeeds and `\B` fails; after a
+  final non-word neither sees a boundary
+- `\b` / `\B` observe raw adjacent text: injected skip trivia is never
+  placed before them
+
+#### Case-fold controls: `%i` / `%s`
+
+`%i` prefixes a literal or class-like primary (`%x…`, `%p{…}`, `%c{…}`,
+shorthand, builtin class reference) to force **case-insensitive**
+matching; `%s` forces **case-sensitive** (the default). The prefix
+composes: the innermost prefix wins (`%s` before `%i%x…` is
+case-sensitive).
+
+```
+folded = 1*%i%x61-63      # matches a, B, C
+exact  = 1*%s%x61-63      # matches a, b, c only
+folded_cat = %i%p{Lu}     # folds the category class
+```
+
+Folded classes compile to `(?i:[...])` and use the engine's **Unicode
+simple case folding** (T2):
+
+- `ſ` (U+017F) folds to `s`; `K` (U+212A) folds to `k`
+- `İ` (U+0130) and `ı` (U+0131) do **not** fold to `i`/`I` — matching
+  Rust and differing from Python `re`'s `IGNORECASE` extras
+- Ruby's engine additionally accepts multi-character full-folding pairs
+  inside `(?i:…)` (e.g. `ß` ↔ `SS`); Rust's regex crate implements
+  simple folding only — do not rely on multi-character folds in
+  cross-engine grammars
+
+#### Compatibility matrix
+
+| Construct | Ruby (pure + native) | Rust walker | Rust VM | Portable JSON |
+|---|---|---|---|---|
+| `\w` `\W` `\d` `\D` `\s` `\S` | yes | yes | yes | `Re` pattern (additive, old loaders read it) |
+| `%c{name}` | yes | yes | yes | `Re` pattern |
+| `\b` / `\B` | yes | yes | yes | `WordBoundary` atom (engines predating it reject loudly: unknown variant) |
+| `%i` / `%s` on classes | yes | yes | yes | `Re` pattern `(?i:…)` / plain |
+| `%p{…}` in behind-guard | yes | yes | yes | `Lookbehind` `Regex` (already in the format) |
+| multi-class union / class sequence in behind-guard | yes | yes | yes | `Lookbehind` `Regex` |
+
+Other runtimes consume the same portable JSON: they must implement the
+`WordBoundary` atom (and the Unicode property patterns in their regex
+engine or tables) to run grammars that use `\b`/`\B`; engines that
+predate the variant fail the artifact loudly (the declared gate) rather
+than mis-parsing. Ruby's full-vs-simple fold deviation above is the one
+deliberate semantic asymmetry; grammars needing byte-identical multi-
+character folds should avoid them.
+
+#### Replacing hand-encoded boundary approximations
+
+Ports previously hand-encoded the word class and built state machines
+for `\b` (EXPRESS, REDCODE-style grammars). Native replacements:
+
+| Old approximation | Replacement |
+|---|---|
+| `ident_char = %x41-5A / %x61-7A / %x30-39 / %x5F` (ASCII word) | `\w` (Unicode word set); keep the hex class when strict ASCII is required |
+| `digit = %x30-39` when non-ASCII digits are in scope | `\d` (Unicode `Nd`) |
+| explicit whitespace alternations (`%x20 / %x09 / %x0A / %x0D`) | `\s` (`White_Space`, includes NBSP, U+2028, …) |
+| `tABS = %i"abs" !(ident_char)` (trailing keyword guard) | `tABS = %i"abs" \b` (word boundary after the keyword) |
+| leading guard via negative lookahead / state-slot previous-char tracking (a hand-built `\b` state machine) | `\b` / `\B` predicate |
+| `!< (%x61-7A / %x41-5A)` / `!< ALPHA` (ASCII letter behind) | `!< %p{L}` (any Unicode letter) |
+| `!< (%x30-39)` / `!< DIGIT` | `!< %p{N}` or `!< \d` |
+| enumerating upper/lower case classes for a case-insensitive set | `%i` on the class |
+
+Caveat for strict-ASCII languages (e.g. EXPRESS identifiers): `\b`
+uses the Unicode word set, so `é` counts as a word character next to an
+ASCII keyword; if the language's boundary is ASCII-only, keep the
+explicit ASCII class (`!(%x41-5A / %x61-7A / %x30-39 / %x5F)` — or
+`%c{ascii}`-based sets) or an ASCII behind-guard.
+
+status: shipped (1.8.16.0) — shorthand and named Unicode
+classes, `\b`/`\B`, behind-guard categories/multi-class sets, and
+`%i`/`%s` class fold controls in the Ruby and Rust engines (walkers and
+the Rust VM).
 
 ### Data-driven alternatives
 

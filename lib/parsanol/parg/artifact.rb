@@ -344,7 +344,10 @@ module Parsanol
           # Deepest-failure reporting parity with the native engine: the
           # default Tree reporter keeps the most recent (root) failure,
           # which reports position 1:1 for grammars with entry wrappers.
-          root_atom(entry_name).parse(input, reporter: ErrorReporter::Deepest.new)
+          # `rule_name` seeds rule_path with the entry root rule
+          # (parsanol-ruby#646).
+          root_atom(entry_name).parse(input, reporter: ErrorReporter::Deepest.new,
+                                             rule_name: entry(entry_name)["root"])
         else
           raise ArgumentError, "unknown mode #{mode.inspect} (use :native, :reference or :ruby)"
         end
@@ -644,6 +647,7 @@ module Parsanol
         ranks = collect_ranks(cause)
         offset = ranks.keys.max
         line, column = cause.source&.line_and_column(offset)
+        diagnostic = Parsanol::ParseDiagnostic.from_cause(cause)
         {
           "offset" => offset,
           "line" => line,
@@ -655,6 +659,12 @@ module Parsanol
             .first(MAX_RANKED_FAILURES)
             .map { |pos, labels| [pos, labels] },
           "message" => err.message,
+          # Structured-diagnostics fields (parsanol-ruby#646): the
+          # machine-readable code and rule path alongside the legacy
+          # prose expected/ranked lists.
+          "code" => diagnostic.code,
+          "rule_path" => diagnostic.rule_path,
+          "severity" => diagnostic.severity,
         }
       end
 
@@ -745,6 +755,32 @@ module Parsanol
         return [] unless cause.respond_to?(:expected)
 
         Array(cause.expected)
+      end
+
+      # Structured diagnostic for one parse attempt
+      # (parsanol-ruby#646): the ParseDiagnostic or nil on acceptance.
+      # Equals the `#diagnostic` attached to the raised ParseFailed.
+      def parse_diagnostic(entry_name, input, mode: :native)
+        parse(entry_name, input, mode: mode)
+        nil
+      rescue Parsanol::ParseFailed => e
+        e.diagnostic ||
+          Parsanol::ParseDiagnostic.from_cause(e.parse_failure_cause, message: e.message)
+      end
+
+      # Envelope form for editors/CLI JSON (parsanol-ruby#646):
+      # {"ok" => true, "diagnostic" => nil, "shape" => shape} on
+      # acceptance; {"ok" => false, "diagnostic" => {...}, "shape" => nil}
+      # on rejection, where `diagnostic` is ParseDiagnostic#to_h
+      # (code, offset, line, column, expected, rule_path, message,
+      # severity).
+      def parse_with_diagnostic(entry_name, input, mode: :native)
+        shape = parse(entry_name, input, mode: mode)
+        { "ok" => true, "diagnostic" => nil, "shape" => shape }
+      rescue Parsanol::ParseFailed => e
+        diagnostic = e.diagnostic ||
+          Parsanol::ParseDiagnostic.from_cause(e.parse_failure_cause, message: e.message)
+        { "ok" => false, "diagnostic" => diagnostic.to_h, "shape" => nil }
       end
 
       def deepest_cause(cause)

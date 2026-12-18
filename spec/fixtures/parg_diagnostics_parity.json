@@ -1,0 +1,49 @@
+{
+  "fixture": "parg-diagnostics-parity-v1",
+  "source": "grammar Diagnostics version \"1.0.0\" edition \"v2\" {\n  value = !\"!\" 1*( !\"!\" \"xy\" )\n  pair = !\"@\" ( value as value ) \":\" \";\"\n  main = !\"#\" 1*( pair / %x0A )\n  entry main: main\n}\n",
+  "entry": "main",
+  "cases": [
+    {
+      "name": "unexpected token mid-input",
+      "input": "xy:;xy:?",
+      "diagnostic": {
+        "code": "unexpected_token",
+        "offset": 7,
+        "line": 1,
+        "column": 8,
+        "expected": ["';'"],
+        "rule_path": ["main", "pair"],
+        "message": "Parse failed at offset 7 (line 1, column 8): expected ';'",
+        "severity": "error"
+      }
+    },
+    {
+      "name": "incomplete input",
+      "input": "xy:;xy:",
+      "diagnostic": {
+        "code": "unexpected_eof",
+        "offset": 7,
+        "line": 1,
+        "column": 8,
+        "expected": ["';'"],
+        "rule_path": ["main", "pair"],
+        "message": "Parse failed at offset 7 (line 1, column 8): expected ';'",
+        "severity": "error"
+      }
+    },
+    {
+      "name": "deep failure on line 3",
+      "input": "xy:;\nxy:;\nxy:?",
+      "diagnostic": {
+        "code": "unexpected_token",
+        "offset": 13,
+        "line": 3,
+        "column": 4,
+        "expected": ["';'"],
+        "rule_path": ["main", "pair"],
+        "message": "Parse failed at offset 13 (line 3, column 4): expected ';'",
+        "severity": "error"
+      }
+    }
+  ]
+}

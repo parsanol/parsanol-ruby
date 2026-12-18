@@ -77,8 +77,8 @@ module Parsanol
         end
 
         # Serialize a Ruby grammar to JSON (cached).
-        def serialize_grammar(root_atom)
-          grammar_json(root_atom)
+        def serialize_grammar(root_atom, include_rule_names: true)
+          grammar_json(root_atom, include_rule_names: include_rule_names)
         end
 
         # Resolve a Rust-side handle for the grammar, registering it once.
@@ -225,8 +225,12 @@ module Parsanol
           hash
         end
 
-        def grammar_json(root_atom)
+        def grammar_json(root_atom, include_rule_names: true)
           root_atom = root_atom.root if root_atom.is_a?(::Parsanol::Parser)
+          unless include_rule_names
+            return GrammarSerializer.serialize(root_atom, include_rule_names: false)
+          end
+
           cache_key = grammar_cache_key(root_atom)
           json = GRAMMAR_CACHE[cache_key]
           return json if json
@@ -266,6 +270,14 @@ module Parsanol
           end
 
           visited[atom] = true
+          # PARG rule-name tags (parsanol-ruby#646) change the emitted
+          # `rule_names` side table, so they belong in the cache
+          # fingerprint (two same-shaped grammars with different rule
+          # names must not share cached JSON).
+          if !atom.is_a?(Parsanol::Atoms::Entity) &&
+              atom.respond_to?(:diagnostic_rule_name) && atom.diagnostic_rule_name
+            output << "[:rule_name, " << atom.diagnostic_rule_name.to_s.inspect << "]"
+          end
           case atom
           when Parsanol::Atoms::Entity
             # The rule name belongs in the fingerprint (rs#404-class
@@ -305,6 +317,8 @@ module Parsanol
             output << "[:constant, " << atom.value.inspect.inspect << "]"
           when Parsanol::Atoms::Lookbehind
             output << "[:lookbehind, " << atom.count.inspect << ", " << atom.pattern.inspect << ", " << atom.positive.inspect << "]"
+          when Parsanol::Atoms::WordBoundary
+            output << "[:word_boundary, " << atom.positive.inspect << "]"
           # Capturing trivia must precede its Trivia and Ignored parents.
           when Parsanol::Atoms::TriviaCapture
             output << "[:trivia_capture, " << atom.capturers.to_a.sort.inspect << ", "

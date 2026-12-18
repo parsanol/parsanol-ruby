@@ -52,7 +52,8 @@ module Parsanol
                      interval_cache: false,
                      adaptive_cache_threshold: nil,
                      parser_class: nil,
-                     compatibility: :strict)
+                     compatibility: :strict,
+                     initial_rule: nil)
         unless %i[strict parslet].include?(compatibility)
           raise ArgumentError, "Unknown compatibility policy: #{compatibility}"
         end
@@ -61,6 +62,11 @@ module Parsanol
         if @parslet_compatibility && interval_cache
           raise NotImplementedError, "Parslet compatibility does not yet support interval caching"
         end
+
+        # Rule-path tracking (parsanol-ruby#646): the active rule names,
+        # outermost-first. Only maintained while a reporter is attached
+        # (the error-reporting pass); the fast no-reporter pass skips it.
+        @rule_stack = initial_rule ? [initial_rule.to_s] : []
 
         # Core memoization cache: position -> { atom_id -> [result, advance] }
         # Auto-vivifying sub-hashes: a probe-phase position can reach the
@@ -260,22 +266,65 @@ module Parsanol
       #
       # @return [Array(Boolean, Object)] error result tuple
       #
-      def err_at(*)
+      def err_at(*args)
         return TRIVIA_ERROR if @trivia_depth.positive?
         return ERROR_RESULT unless @reporter
 
-        [false, @reporter.err_at(*)]
+        cause = @reporter.err_at(*args)
+        annotate_cause(cause, args[0], args[3])
+        [false, cause]
       end
 
       # Reports an error at the current position.
       #
       # @return [Array(Boolean, Object)] error result tuple
       #
-      def err(*)
+      def err(*args)
         return TRIVIA_ERROR if @trivia_depth.positive?
         return ERROR_RESULT unless @reporter
 
-        [false, @reporter.err(*)]
+        cause = @reporter.err(*args)
+        source = args[1]
+        position = source.respond_to?(:pos) ? source.pos : nil
+        annotate_cause(cause, args[0], position)
+        [false, cause]
+      end
+
+      # Rule-path tracking hooks used by Atoms::Entity while a reporter
+      # is attached (parsanol-ruby#646).
+      def tracking_rules?
+        !@reporter.nil?
+      end
+
+      def push_rule(name)
+        @rule_stack << name.to_s
+        nil
+      end
+
+      def pop_rule
+        @rule_stack.pop
+        nil
+      end
+
+      # The active rule names at the current point, outermost-first.
+      def rule_path_snapshot
+        @rule_stack.dup
+      end
+
+      # Attach canonical expected labels and the active rule path to a
+      # freshly recorded Cause (parsanol-ruby#646).
+      def annotate_cause(cause, atom, position)
+        return cause unless cause.is_a?(Parsanol::Cause)
+        return cause if position && cause.position != position
+
+        if Array(cause.expected).empty?
+          label = atom.respond_to?(:failure_label) ? atom.failure_label : nil
+          cause.expected = [label.to_s] if label
+        end
+        if (cause.rule_path.nil? || cause.rule_path.empty?) && !@rule_stack.empty?
+          cause.rule_path = @rule_stack.dup
+        end
+        cause
       end
 
       # Records one captured trivia unit (kind, text, input offset)

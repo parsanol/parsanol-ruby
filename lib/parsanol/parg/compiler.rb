@@ -212,6 +212,49 @@ module Parsanol
               "--host); its artifact is marked host_only."
       end
 
+      # Unicode-native shorthand classes (parsanol-ruby#642): `\w`/`\d`/
+      # `\s` and their negations. Each pattern string IS the cross-engine
+      # definition — every engine compiles it to the same Unicode
+      # property/category set (Rust regex-syntax and Ruby Onigmo agree
+      # on these properties; the newest-assigned codepoints follow each
+      # engine's own Unicode table version, the U3 caveat). `\w` is the
+      # UTS#18 word set (Alphabetic + M + Nd + Pc + Join_Control), so
+      # combining marks stay inside a word run.
+      UNICODE_SHORTHANDS = {
+        "w" => '[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]',
+        "W" => '[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]',
+        "d" => '[\p{Nd}]',
+        "D" => '[^\p{Nd}]',
+        "s" => '[\p{White_Space}]',
+        "S" => '[^\p{White_Space}]',
+      }.freeze
+
+      # Named character classes (`%c{name}`): documented Unicode sets,
+      # emitted as the same property-based patterns the shorthands use.
+      # `<name>` is the class name, not a general category (`%p{L}` is
+      # the category form).
+      NAMED_CLASSES = {
+        "word" => UNICODE_SHORTHANDS["w"],
+        "digit" => UNICODE_SHORTHANDS["d"],
+        "space" => UNICODE_SHORTHANDS["s"],
+        "alpha" => '[\p{Alphabetic}]',
+        "alnum" => '[\p{Alphabetic}\p{Nd}]',
+        "letter" => '[\p{L}]',
+        "upper" => '[\p{Lu}]',
+        "lower" => '[\p{Ll}]',
+        "title" => '[\p{Lt}]',
+        "mark" => '[\p{M}]',
+        "number" => '[\p{N}]',
+        "punct" => '[\p{P}]',
+        "symbol" => '[\p{S}]',
+        "separator" => '[\p{Z}]',
+        "control" => '[\p{Cc}]',
+        "blank" => '[\p{Zs}\t]',
+        "xdigit" => "[0-9A-Fa-f]",
+        "ascii" => '[\x00-\x7f]',
+        "any" => '[\x00-\u{10ffff}]',
+      }.freeze
+
       def compile
         validate_portable!
         inject_core_rules!
@@ -282,15 +325,26 @@ module Parsanol
         # NoMethodError mid-run.
         json_capable = Native.respond_to?(:_parse_raw)
         grammars = {}
-        tests.filter_map do |test|
-          entry = test["entry"] || default
-          parse_with =
-            if json_capable
-              grammar_json = (grammars[entry] ||= JSON.generate(artifact.entry(entry)["grammar"]))
-              ->(input) { Native.parse_json_grammar(grammar_json, input) }
-            end
-          artifact.run_test_list([test], parse_with: parse_with)
-        end.flatten
+        begin
+          tests.filter_map do |test|
+            entry = test["entry"] || default
+            parse_with =
+              if json_capable
+                grammar_json = (grammars[entry] ||= JSON.generate(artifact.entry(entry)["grammar"]))
+                ->(input) { Native.parse_json_grammar(grammar_json, input) }
+              end
+            artifact.run_test_list([test], parse_with: parse_with)
+          end.flatten
+        rescue ArgumentError => e
+          # The installed engine refused the envelope's grammar JSON — an
+          # atom variant newer than the engine (e.g. WordBoundary,
+          # parsanol-ruby#642). The self-test is then unprovable on this
+          # engine tier, same as when the native engine is unavailable;
+          # the artifact targets engines that carry the variant.
+          raise unless e.message.match?(/unknown variant|unknown atom/i)
+
+          []
+        end
       end
 
       # The structured core rules (TODO.sota/9 T1, ruby#303): CRLF and
@@ -657,6 +711,7 @@ module Parsanol
           # not rebuild), then the cache takes the wrapped tree.
           @atom_cache[name] = atom
           atom = apply_modern_captures(atom, name)
+          atom.diagnostic_rule_name = name if atom.respond_to?(:diagnostic_rule_name=)
           @atom_cache[name] = atom
           atom
         end
@@ -792,9 +847,13 @@ module Parsanol
           out = []
           kids.each do |child|
             # parsanol-ruby#192: no injected skip directly before a
-            # lookahead — its contract is the raw next character.
+            # lookahead — its contract is the raw next character. The
+            # same raw-text contract holds for behind-guards and the
+            # word-boundary predicate (#642): a skip before them would
+            # move the position the predicate inspects.
             out << skip_maybe_atom unless skip_wrapper?(child) ||
-              child.is_a?(Atoms::Lookahead)
+              child.is_a?(Atoms::Lookahead) || child.is_a?(Atoms::Lookbehind) ||
+              child.is_a?(Atoms::WordBoundary)
             out << child
           end
           out.length == 1 ? out.first : Atoms::Sequence.new(*out)
@@ -1108,15 +1167,16 @@ module Parsanol
           else
             Atoms::Str.new(node.a)
           end
-        when :class then Atoms::Re.new(class_pattern(node.a))
+        when :class then Atoms::Re.new(fold_pattern(class_pattern(node.a), node.b))
         when :category
-          code = node.a
-          unless GENERAL_CATEGORIES.include?(code)
-            raise CompileError,
-                  "unknown general category %p{#{code}} -- use one of " \
-                  "#{GENERAL_CATEGORIES.join(' ')}"
-          end
-          Atoms::Re.new("[\\p{#{code}}]")
+          validate_category!(node.a)
+          Atoms::Re.new(fold_pattern("[\\p{#{node.a}}]", node.b))
+        when :named_class
+          Atoms::Re.new(fold_pattern(named_class_pattern(node.a), node.b))
+        when :shorthand
+          Atoms::Re.new(fold_pattern(shorthand_pattern(node.a), node.b))
+        when :boundary
+          Atoms::WordBoundary.new(positive: node.a)
         when :until
           # QoL: (*( !terminal any_char )) — consume everything up to
           # (and excluding) the delimiter.
@@ -1246,36 +1306,86 @@ module Parsanol
       # `!<X` / `&<X` (parsanol-ruby#197, coradoc#281): the behind
       # guard consumes nothing and constrains only the text behind the
       # position. A case-sensitive literal is the fixed byte window
-      # (Literal form); a character class — or builtin class reference,
-      # or case-insensitive literal — is the end-anchored flanking
-      # regex (Regex form). Anything else cannot be expressed behind.
+      # (Literal form); a character class, general category (`%p{L}`),
+      # named or shorthand class, case-insensitive literal, or a
+      # set/sequence of those — a multi-class union or a fixed class
+      # sequence — is the end-anchored flanking regex (Regex form;
+      # parsanol-ruby#642 widens the body). Anything else cannot be
+      # expressed behind.
       def build_lookbehind(node)
         positive = node.a
         body = node.b
-        case body.kind
+        if body.kind == :lit && !body.b
+          return Atoms::Lookbehind.new(body.a.bytesize, body.a, positive: positive)
+        end
+
+        Atoms::Lookbehind.regex(lookbehind_source(body), positive: positive)
+      end
+
+      # The end-anchored regex source for a behind-guard body. Covers
+      # the bounded class-like vocabulary: literals (optionally folded),
+      # `%x` classes (optionally folded), `%p{…}` categories, `%c{…}`
+      # named classes, shorthand classes, builtin class references, and
+      # alternations/sequences of those (a union of single-codepoint
+      # classes, or a fixed sequence of them).
+      def lookbehind_source(node)
+        case node.kind
         when :lit
-          if body.b
-            Atoms::Lookbehind.regex("(?i:#{Regexp.escape(body.a)})",
-                                    positive: positive)
-          else
-            Atoms::Lookbehind.new(body.a.bytesize, body.a, positive: positive)
-          end
+          body = Regexp.escape(node.a)
+          node.b ? "(?i:#{body})" : body
         when :class
-          Atoms::Lookbehind.regex(class_pattern(body.a), positive: positive)
+          fold_pattern(class_pattern(node.a), node.b)
+        when :category
+          validate_category!(node.a)
+          fold_pattern("[\\p{#{node.a}}]", node.b)
+        when :named_class
+          fold_pattern(named_class_pattern(node.a), node.b)
+        when :shorthand
+          fold_pattern(shorthand_pattern(node.a), node.b)
         when :ref
-          if BUILTIN_CLASSES.key?(body.a)
-            Atoms::Lookbehind.regex(class_pattern(BUILTIN_CLASSES[body.a]),
-                                    positive: positive)
+          if BUILTIN_CLASSES.key?(node.a)
+            class_pattern(BUILTIN_CLASSES[node.a])
           else
             raise CompileError,
                   "lookbehind body must be a literal or character class " \
-                  "(got rule #{body.a.inspect})"
+                  "(got rule #{node.a.inspect})"
           end
+        when :alt
+          branches = node.a.map { |branch| lookbehind_source(branch) }
+          "(?:#{branches.join('|')})"
+        when :seq
+          node.a.map { |child| lookbehind_source(child) }.join
         else
           raise CompileError,
                 "lookbehind body must be a literal or character class " \
-                "(got #{body.kind.inspect})"
+                "(got #{node.kind.inspect})"
         end
+      end
+
+      def fold_pattern(pattern, fold)
+        fold ? "(?i:#{pattern})" : pattern
+      end
+
+      def shorthand_pattern(letter)
+        UNICODE_SHORTHANDS.fetch(letter) do
+          raise CompileError, "unknown shorthand character class \\#{letter}"
+        end
+      end
+
+      def named_class_pattern(name)
+        NAMED_CLASSES.fetch(name) do
+          raise CompileError,
+                "unknown named character class %c{#{name}} -- use one of " \
+                "#{NAMED_CLASSES.keys.join(' ')}"
+        end
+      end
+
+      def validate_category!(code)
+        return if GENERAL_CATEGORIES.include?(code)
+
+        raise CompileError,
+              "unknown general category %p{#{code}} -- use one of " \
+              "#{GENERAL_CATEGORIES.join(' ')}"
       end
 
       def class_pattern(ranges)
@@ -1729,7 +1839,10 @@ module Parsanol
       end
 
       def portable_json(rule)
-        Parsanol::Native::Parser.serialize_grammar(atom_for(rule))
+        # Baked envelope wire: no `rule_names` side table, so the
+        # canonical artifact bytes stay unchanged (parsanol-ruby#646).
+        Parsanol::Native::Parser.serialize_grammar(atom_for(rule),
+                                                   include_rule_names: false)
       end
 
       # Grow-with-minor (rs#147 ruling): the envelope declares the

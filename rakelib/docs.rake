@@ -8,7 +8,7 @@ namespace :lint do
     docs = %w[docs/parg-language-guide.md docs/parg-semantics.md]
     # `status: shipped (1.3.131)` / `partial (…)` / `specified (not
     # implemented)` / `roadmap`, optionally followed by prose.
-    status_re = /\Astatus: (shipped \(\d+\.\d+\.\d+\)|partial \([^)]+\)|specified \(not implemented\)|roadmap\))( .*)?\z/
+    status_re = /\Astatus: (shipped \(\d+\.\d+\.\d+(?:\.\d+)?\)|partial \([^)]+\)|specified \(not implemented\)|roadmap\))( .*)?\z/
     # Legacy phrasing the convention replaced: a "tracked in"/"Specified"
     # mention must carry an issue reference on the same line, or it is
     # exactly the silent staleness the status lines exist to prevent.

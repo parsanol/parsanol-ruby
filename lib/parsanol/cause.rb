@@ -35,6 +35,14 @@ module Parsanol
     # @return [Array<Cause>] Child causes
     attr_reader :children
 
+    # Canonical expected terminal labels recorded at this cause
+    # (parsanol-ruby#646): e.g. `["';'"]` for a literal failure.
+    attr_accessor :expected
+
+    # Grammar rule names active when this cause was recorded,
+    # outermost-first (parsanol-ruby#646). Empty when unavailable.
+    attr_accessor :rule_path
+
     # True when this failure happened inside injected skip trivia:
     # trivia positions never surface in diagnostics (rendered trees
     # prune trivia causes; deepest-failure tracking ignores them).
@@ -57,6 +65,8 @@ module Parsanol
       @children = children.nil? ? [] : children
       @parsing_label = nil
       @trivia = false
+      @expected = []
+      @rule_path = []
     end
 
     # Factory method for creating a cause

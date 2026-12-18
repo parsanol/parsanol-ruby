@@ -42,6 +42,9 @@ module Parsanol
   # The PARG grammar language (text source -> checksummed artifact).
   autoload :PARG, "parsanol/parg"
 
+  # Machine-readable parse diagnostics (parsanol-ruby#646).
+  autoload :ParseDiagnostic, "parsanol/parse_diagnostic"
+
   # Hook to extend including classes with ClassMethods.
   def self.included(base)
     base.extend(ClassMethods)
@@ -54,16 +57,37 @@ module Parsanol
   class GrammarError < StandardError; end
 
   # Exception raised when parsing fails. Contains detailed error information
-  # in the #parse_failure_cause attribute.
+  # in the #parse_failure_cause attribute and a machine-readable
+  # #diagnostic (parsanol-ruby#646).
   class ParseFailed < StandardError
-    def initialize(message, cause = nil)
+    def initialize(message, cause = nil, diagnostic: nil)
       super(message)
       @parse_failure_cause = cause
+      @diagnostic = diagnostic
     end
 
     # Detailed cause of the parse failure.
     # @return [Parsanol::Cause]
     attr_reader :parse_failure_cause
+
+    # Attach a structured diagnostic after construction (the PARG
+    # artifact layer enriches failures the engine described only by
+    # cause).
+    # @return [self]
+    def attach_diagnostic(diagnostic)
+      @diagnostic = diagnostic
+      self
+    end
+
+    # The structured diagnostic for this failure
+    # (@return [Parsanol::ParseDiagnostic, nil]). Built lazily from the
+    # cause tree when the engine did not hand one over directly.
+    def diagnostic
+      return @diagnostic if @diagnostic
+      return nil unless @parse_failure_cause
+
+      @diagnostic = Parsanol::ParseDiagnostic.from_cause(@parse_failure_cause)
+    end
   end
 
   # Raised when the native engine stops because the input nests deeper
