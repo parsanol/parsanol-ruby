@@ -87,12 +87,26 @@ module Parsanol
 
       private
 
+      # Runs one branch under a capture-state rollback checkpoint (#644):
+      # a failed branch's state writes never reach the next branch (the
+      # Rust engine's per-branch scope parity).
+      def try_branch(alt, source, context, consume_all)
+        mark = context.captures.checkpoint
+        success, value = alt.apply(source, context, consume_all)
+        if success
+          context.captures.commit(mark)
+        else
+          context.captures.rollback(mark)
+        end
+        [success, value]
+      end
+
       # Two-alternative fast path
       def try_two(a1, a2, source, context, consume_all)
-        success, value1 = a1.apply(source, context, consume_all)
+        success, value1 = try_branch(a1, source, context, consume_all)
         return [success, value1] if success
 
-        success, value2 = a2.apply(source, context, consume_all)
+        success, value2 = try_branch(a2, source, context, consume_all)
         return [success, value2] if success
 
         context.err(self, source, choice_error, [value1, value2])
@@ -100,13 +114,13 @@ module Parsanol
 
       # Three-alternative fast path
       def try_three(a1, a2, a3, source, context, consume_all)
-        success, value1 = a1.apply(source, context, consume_all)
+        success, value1 = try_branch(a1, source, context, consume_all)
         return [success, value1] if success
 
-        success, value2 = a2.apply(source, context, consume_all)
+        success, value2 = try_branch(a2, source, context, consume_all)
         return [success, value2] if success
 
-        success, value3 = a3.apply(source, context, consume_all)
+        success, value3 = try_branch(a3, source, context, consume_all)
         return [success, value3] if success
 
         context.err(self, source, choice_error, [value1, value2, value3])
@@ -134,7 +148,7 @@ module Parsanol
         errors = nil
 
         options.each do |alt|
-          success, value = alt.apply(source, context, consume_all)
+          success, value = try_branch(alt, source, context, consume_all)
           return [success, value] if success
 
           errors ||= []
@@ -149,7 +163,7 @@ module Parsanol
         errors = nil
 
         indexes.each do |idx|
-          success, value = options[idx].apply(source, context, consume_all)
+          success, value = try_branch(options[idx], source, context, consume_all)
           return [success, value] if success
 
           errors ||= []

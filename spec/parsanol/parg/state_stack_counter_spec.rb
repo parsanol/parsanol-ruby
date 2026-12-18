@@ -107,15 +107,16 @@ RSpec.describe "PARG state stack and counter atoms (#994)" do
       expect { art.parse("t", "<<-AB", mode: :ruby) }.to raise_error(Parsanol::ParseFailed)
     end
 
-    it "rejects stack operations on a text slot" do
-      art, = compile(<<~G)
+    it "rejects stack operations on a text slot at compile time" do
+      src = <<~G
         grammar K version "1" edition "v2" {
           entry t: t
           state s: string
           t = ((set s = "x") (push s = "y"))
         }
       G
-      expect { art.parse("t", "", mode: :ruby) }.to raise_error(Parsanol::ParseFailed)
+      expect { compile(src) }
+        .to raise_error(Parsanol::PARG::CompileError, /requires a stack slot/)
     end
   end
 

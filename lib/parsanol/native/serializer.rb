@@ -77,7 +77,9 @@ module Parsanol
       # recursive path back to this atom reuses it instead of emitting a
       # second copy. StateSwitch also resolves its arm targets while
       # serializing its body (#1001), so it always reserves first.
-      if @preserve_identity || atom.is_a?(Parsanol::Atoms::StateSwitch)
+      if @preserve_identity ||
+          atom.is_a?(Parsanol::Atoms::StateSwitch) ||
+          atom.is_a?(Parsanol::Atoms::StateSwitchCond)
         atom_id = @atoms.size
         @atom_cache[cache_key] = atom_id
         @retained_atoms << atom
@@ -157,6 +159,16 @@ module Parsanol
         serialize_state_match(atom)
       when Parsanol::Atoms::StateSwitch
         serialize_state_switch(atom)
+      when Parsanol::Atoms::StateSwitchCond
+        serialize_state_switch_cond(atom)
+      when Parsanol::Atoms::StateMapSet
+        serialize_state_map_set(atom)
+      when Parsanol::Atoms::StateMapMatch
+        serialize_state_map_match(atom)
+      when Parsanol::Atoms::StateMapEq
+        serialize_state_map_eq(atom)
+      when Parsanol::Atoms::StateSeed
+        serialize_state_seed(atom)
       when Parsanol::Atoms::CustomRef
         serialize_custom_ref(atom)
       when Parsanol::Atoms::Dynamic
@@ -345,8 +357,12 @@ module Parsanol
       }
     end
 
+    # The state atoms emit every field of the wire shape with an
+    # explicit null for the absent alternative, matching the Rust
+    # enum's serde serialization byte-for-byte (the envelope parity
+    # gate compares compiled JSON values).
     def serialize_state_set(atom)
-      payload = { "slot" => atom.slot.to_s }
+      payload = { "slot" => atom.slot.to_s, "value" => nil, "expr" => nil }
       if atom.atom
         payload["expr"] = serialize_atom(atom.atom)
       else
@@ -356,7 +372,7 @@ module Parsanol
     end
 
     def serialize_state_push(atom)
-      payload = { "slot" => atom.slot.to_s }
+      payload = { "slot" => atom.slot.to_s, "value" => nil, "expr" => nil }
       if atom.atom
         payload["expr"] = serialize_atom(atom.atom)
       else
@@ -420,6 +436,67 @@ module Parsanol
           "default" => default,
           "arm_targets" => arm_targets,
           "default_target" => default_target,
+        },
+      }
+    end
+
+    def serialize_state_switch_cond(atom)
+      arms = atom.arms.map do |arm|
+        payload = {
+          "op" => arm[:op].to_s,
+          "text" => nil,
+          "int" => nil,
+          "slot" => nil,
+          "rule" => arm[:rule].to_s,
+          "target" => serialize_atom(atom.resolve(arm[:rule].to_s)),
+        }
+        case arm[:kind]
+        when :text then payload["text"] = arm[:value]
+        when :int then payload["int"] = arm[:value]
+        when :slot then payload["slot"] = arm[:value].to_s
+        end
+        payload
+      end
+      default = atom.default
+      default_target = default && serialize_atom(atom.resolve(default.to_s))
+      {
+        "StateSwitchCond" => {
+          "slot" => atom.slot.to_s,
+          "key" => atom.key,
+          "arms" => arms,
+          "default" => default,
+          "default_target" => default_target,
+        },
+      }
+    end
+
+    def serialize_state_map_set(atom)
+      payload = { "slot" => atom.slot.to_s, "key" => atom.key.to_s,
+                  "value" => nil, "expr" => nil }
+      if atom.atom
+        payload["expr"] = serialize_atom(atom.atom)
+      else
+        payload["value"] = atom.value
+      end
+      { "StateMapSet" => payload }
+    end
+
+    def serialize_state_map_match(atom)
+      { "StateMapMatch" => { "slot" => atom.slot.to_s, "key" => atom.key.to_s } }
+    end
+
+    def serialize_state_map_eq(atom)
+      { "StateMapEq" => { "slot" => atom.slot.to_s, "key" => atom.key.to_s,
+                          "value" => atom.value } }
+    end
+
+    def serialize_state_seed(atom)
+      defaults = {}
+      atom.defaults.each { |slot, value| defaults[slot.to_s] = value }
+      {
+        "StateSeed" => {
+          "defaults" => defaults,
+          "atom" => serialize_atom(atom.atom),
         },
       }
     end

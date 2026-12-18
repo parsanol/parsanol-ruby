@@ -36,6 +36,16 @@ module Parsanol
       # tables normalize to). The compiler prefers these over files on
       # disk and embeds their rows in the artifact manifest.
       attr_reader :tables
+      # State-slot initial values (`state slot: type = default`), keyed
+      # by slot name: text String, counter Integer, stack Array<String>,
+      # map Hash<String, String>. Only slots that declared a default
+      # appear here.
+      attr_reader :state_defaults
+      # Source character offset per state-related Node (object_id =>
+      # Integer), and per switch arm (node object_id => [offsets]).
+      # Compile-time diagnostics resolve these to line/column with
+      # #position_for.
+      attr_reader :node_offsets, :switch_arm_offsets
       # Entries authored in this file (pre-import); nil-entry tests resolve
       # against these first.
       attr_accessor :own_entries
@@ -43,6 +53,18 @@ module Parsanol
       # compiler injects core rules — lints must not mistake an injected
       # prelude rule for an authored shadow.
       attr_accessor :authored_rules
+
+      # Canonical kind for every declared state slot type spelling. The
+      # declaration keeps its raw spelling in #states (the envelope's
+      # historical shape); validation reads the canonical kind here.
+      STATE_KINDS = {
+        "string" => :string,
+        "text" => :string,
+        "symbol" => :string,
+        "stack" => :stack,
+        "counter" => :counter,
+        "map" => :map,
+      }.freeze
 
       def initialize
         @grammar_name = nil
@@ -66,6 +88,9 @@ module Parsanol
         @customs = {}
         @states = {}
         @tables = {}
+        @state_defaults = {}
+        @node_offsets = {}.compare_by_identity
+        @switch_arm_offsets = {}.compare_by_identity
         # Rules declared `atomic <name> = ...`: skip-trivia injection is
         # suppressed inside their bodies (token-shaped rules match
         # contiguously).
@@ -142,6 +167,20 @@ module Parsanol
                   "reject rule must be a rule name string, got #{value.inspect}"
           end
         end
+      end
+
+      # 1-based [line, column] for a character offset into the source.
+      # Columns count characters (not bytes) from the start of the line.
+      def position_for(offset)
+        text = source.to_s
+        return [1, 1] if offset.nil?
+
+        offset = offset.clamp(0, text.length)
+        before = text[0, offset]
+        line = before.count("\n") + 1
+        last_newline = before.rindex("\n")
+        column = last_newline ? offset - last_newline : offset + 1
+        [line, column]
       end
     end
   end

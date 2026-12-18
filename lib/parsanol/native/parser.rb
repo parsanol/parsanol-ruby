@@ -380,6 +380,47 @@ module Parsanol
               append_atom_structure(atom.resolve(atom.default.to_s), visited, output)
             end
             output << "]"
+          when Parsanol::Atoms::StateMapSet
+            output << "[:state_map_set, " << atom.slot.to_s.inspect << ", " << atom.key.to_s.inspect << ", " << atom.value.inspect << ", "
+            if atom.atom
+              append_atom_structure(atom.atom, visited, output)
+            else
+              output << "nil"
+            end
+            output << "]"
+          when Parsanol::Atoms::StateMapMatch
+            output << "[:state_map_match, " << atom.slot.to_s.inspect << ", " << atom.key.to_s.inspect << "]"
+          when Parsanol::Atoms::StateMapEq
+            output << "[:state_map_eq, " << atom.slot.to_s.inspect << ", " << atom.key.to_s.inspect << ", " << atom.value.inspect << "]"
+          when Parsanol::Atoms::StateSwitchCond
+            output << "[:state_switch_cond, " << atom.slot.to_s.inspect << ", " << atom.key.to_s.inspect << ", "
+            atom.arms.each do |arm|
+              output << arm[:op].to_s.inspect << "," << arm[:kind].to_s.inspect << ","
+              output << arm[:value].inspect << "=>" << arm[:rule].to_s.inspect << "=>"
+              append_atom_structure(atom.resolve(arm[:rule].to_s), visited, output)
+              output << ","
+            end
+            if atom.default
+              output << "default=" << atom.default.to_s.inspect << "=>"
+              append_atom_structure(atom.resolve(atom.default.to_s), visited, output)
+            end
+            output << "]"
+          when Parsanol::Atoms::StateSeed
+            output << "[:state_seed, " << atom.defaults.inspect << ", "
+            append_atom_structure(atom.atom, visited, output) << "]"
+          when Parsanol::Atoms::Scope
+            output << "[:scope, "
+            inner = begin
+              atom.block.call
+            rescue StandardError
+              nil
+            end
+            if inner
+              append_atom_structure(inner, visited, output)
+            else
+              output << "nil"
+            end
+            output << "]"
           else
             output << "[:unknown, " << atom.class.name.inspect << "]"
           end

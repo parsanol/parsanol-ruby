@@ -262,6 +262,7 @@ module Parsanol
       # failures instead of only the CompileError text (parsanol-ruby#648).
       def compile(enforce_tests: true)
         validate_portable!
+        StateSchema.new(@document).validate!
         inject_core_rules!
         expand_left_recursion!
         # Inline tables are validated even when unreferenced: a malformed
@@ -406,8 +407,11 @@ module Parsanol
           when :ref then return true if n.a == name
           when :alt, :seq then n.a.each { |b| return true if references_atom?(b, name) }
           when :cap, :pred then return true if references_atom?(n.b, name)
-          when :state_push then return true if n.b.is_a?(Node) && references_atom?(n.b, name)
-          when :rep, :opt then return true if references_atom?(n.a, name)
+          when :state_push, :set
+            return true if n.b.is_a?(Node) && references_atom?(n.b, name)
+          when :switch
+            return true if n.b.any? { |_matcher, rule| rule == name }
+          when :state_scope, :rep, :opt then return true if references_atom?(n.a, name)
           end
           false
         end
@@ -493,9 +497,12 @@ module Parsanol
           when :ref then out << n.a if in_capture
           when :cap then walk.call(n.b, true)
           when :pred then walk.call(n.b, in_capture)
-          when :state_push then walk.call(n.b, in_capture) if n.b.is_a?(Node)
+          when :state_push, :set
+            walk.call(n.b, in_capture) if n.b.is_a?(Node)
+          when :switch
+            n.b.each { |pair| out << pair[1] if in_capture }
           when :alt, :seq then n.a.each { |child| walk.call(child, in_capture) }
-          when :rep, :opt then walk.call(n.a, in_capture)
+          when :state_scope, :rep, :opt then walk.call(n.a, in_capture)
           end
         end
         walk.call(node, false)
@@ -507,8 +514,9 @@ module Parsanol
           when :ref then out << n.a
           when :alt, :seq then n.a.each { |child| walk.call(child) }
           when :cap, :pred then walk.call(n.b)
-          when :state_push then walk.call(n.b) if n.b.is_a?(Node)
-          when :rep, :opt then walk.call(n.a)
+          when :state_push, :set then walk.call(n.b) if n.b.is_a?(Node)
+          when :switch then n.b.each { |pair| out << pair[1] }
+          when :state_scope, :rep, :opt then walk.call(n.a)
           end
         end
         walk.call(node)
@@ -739,6 +747,10 @@ module Parsanol
             when :ref then names << node.a
             when :alt, :seq then node.a.each { |b| walk_refs.call(b) }
             when :cap, :pred then walk_refs.call(node.b)
+            when :state_push then walk_refs.call(node.b) if node.b.is_a?(Node)
+            when :set then walk_refs.call(node.b) if node.b.is_a?(Node)
+            when :state_scope then walk_refs.call(node.a)
+            when :switch then node.b.each { |pair| names << pair[1] }
             when :rep, :opt then walk_refs.call(node.a)
             end
           end
@@ -1100,6 +1112,17 @@ module Parsanol
           else
             node
           end
+        when :set
+          if node.b.is_a?(Node)
+            Node.new(:set, node.a, substitute_refs(node.b, from, to), node.c)
+          else
+            node
+          end
+        when :state_scope
+          Node.new(:state_scope, substitute_refs(node.a, from, to))
+        when :switch
+          arms = node.b.map { |matcher, rule| [matcher, rule == from ? to : rule] }
+          Node.new(:switch, node.a, arms, node.c)
         else node
         end
       end
@@ -1113,7 +1136,7 @@ module Parsanol
           rule = @document.entries.fetch(entry_name)
           reporter = TestDiagnostics::RuleReporter.new
           begin
-            shape = atom_for(rule).parse(test.input, reporter: reporter)
+            shape = entry_root_atom(rule).parse(test.input, reporter: reporter)
             passing_or_failure(test, entry_name, rule, view, shape)
           rescue Parsanol::ParseFailed => e
             if test.kind == :reject
@@ -1374,11 +1397,24 @@ module Parsanol
           end
 
           Atoms::Named.new(build_atom(node.b), node.a.to_sym)
+        when :state_scope
+          # A scoped state block (#644): the inner atom's writes live
+          # in a frame discarded at scope exit (success or failure),
+          # the existing Scope wire atom both engines already carry.
+          inner = build_atom(node.a)
+          Atoms::Scope.new(-> { inner })
         when :set
           @dynamic = true
           slot = node.a.to_sym
+          key = node.c
           value = node.b
-          if value.is_a?(String)
+          if key
+            if value.is_a?(String)
+              Atoms::StateMapSet.new(slot, key, value: value)
+            else
+              Atoms::StateMapSet.new(slot, key, atom: build_atom(value))
+            end
+          elsif value.is_a?(String)
             Atoms::StateSet.new(slot, value: value)
           else
             Atoms::StateSet.new(slot, atom: build_atom(value))
@@ -1415,16 +1451,25 @@ module Parsanol
           Atoms::StateCopy.new(node.a.to_sym, node.b.to_sym)
         when :state_eq
           @dynamic = true
-          Atoms::StateEq.new(node.a.to_sym, node.b)
+          slot = node.a.to_sym
+          key = node.c
+          if key
+            Atoms::StateMapEq.new(slot, key, node.b)
+          else
+            Atoms::StateEq.new(slot, node.b)
+          end
         when :state_match
           @dynamic = true
-          Atoms::StateMatch.new(node.a.to_sym)
+          slot = node.a.to_sym
+          key = node.b
+          if key
+            Atoms::StateMapMatch.new(slot, key)
+          else
+            Atoms::StateMatch.new(slot)
+          end
         when :switch
           @dynamic = true
-          slot = node.a.to_sym
-          arms = node.b.to_h { |match, rule| [match, rule] }
-          default = arms.delete(:default)
-          Atoms::StateSwitch.new(slot, arms, default, method(:atom_for))
+          build_switch_atom(node)
         when :ref
           if @document.customs.key?(node.a)
             @dynamic = true
@@ -1449,6 +1494,43 @@ module Parsanol
         else
           raise CompileError, "unknown node kind #{node.kind.inspect}"
         end
+      end
+
+      # A `switch` node (#644): literal-only scalar switches compile to
+      # the historical StateSwitch wire unchanged; condition arms or a
+      # map-keyed switch compile to StateSwitchCond with an ordered arm
+      # list (literals normalized to eq-text conditions).
+      def build_switch_atom(node)
+        slot = node.a.to_sym
+        key = node.c
+        default = nil
+        entries = []
+        has_condition = false
+        node.b.each do |matcher, rule|
+          if matcher == :default
+            default = rule
+          elsif matcher.is_a?(Array)
+            has_condition = true
+            _, op, kind, value = matcher
+            entries << { op: op, kind: kind, value: kind == :slot ? value.to_s : value,
+                         rule: rule }
+          else
+            entries << [matcher, rule]
+          end
+        end
+        if !has_condition && key.nil?
+          arms = entries.each_with_object({}) { |(match, rule), acc| acc[match] = rule }
+          return Atoms::StateSwitch.new(slot, arms, default, method(:atom_for))
+        end
+
+        condensed = entries.map do |entry|
+          if entry.is_a?(Array)
+            { op: "eq", kind: :text, value: entry[0], rule: entry[1] }
+          else
+            entry
+          end
+        end
+        Atoms::StateSwitchCond.new(slot, key&.to_s, condensed, default, method(:atom_for))
       end
 
       # `!<X` / `&<X` (parsanol-ruby#197, coradoc#281): the behind
@@ -1776,10 +1858,12 @@ module Parsanol
           end
           refs.uniq
         when :alt then node.a.flat_map { |branch| leftmost_refs(branch, foldable: foldable) }.uniq
-        when :rep, :opt then leftmost_refs(node.a, foldable: foldable)
+        when :rep, :opt, :state_scope then leftmost_refs(node.a, foldable: foldable)
         when :pred
           foldable ? [] : leftmost_refs(node.b)
         when :cap then leftmost_refs(node.b, foldable: foldable)
+        when :set, :state_push
+          node.b.is_a?(Node) ? leftmost_refs(node.b, foldable: foldable) : []
         else []
         end
       end
@@ -1829,6 +1913,7 @@ module Parsanol
             node.a ? first_set(node.b) : Set.new([ANY])
           end
         when :cap then first_set(node.b)
+        when :state_scope then first_set(node.a)
         when :ref
           if @ref_stack.include?(node.a)
             Set.new([ANY, EPS])
@@ -1952,6 +2037,9 @@ module Parsanol
           envelope["host_only"] = true
         end
         envelope["states"] = @document.states unless @document.states.empty?
+        unless @document.state_defaults.empty?
+          envelope["state_defaults"] = @document.state_defaults
+        end
         envelope["dynamic"] = true if @dynamic
         # Package-aware import provenance (parsanol-ruby#649): additive and
         # present only when an ImportMap resolved imports — legacy `use`
@@ -1986,10 +2074,30 @@ module Parsanol
         envelope
       end
 
+      # The atom a parse of `rule` starts from: the compiled rule body,
+      # wrapped in a StateSeed when the grammar declares slot defaults
+      # (#644) so every parse installs the declared initial values in
+      # its fresh capture store. Both the wire entry grammar and the
+      # Ruby interpreter read this same root.
+      def entry_root_atom(rule)
+        root = atom_for(rule)
+        return root if @document.state_defaults.empty?
+
+        @dynamic = true
+        @entry_roots ||= {}
+        @entry_roots[rule] ||= begin
+          defaults = @document.state_defaults.each_with_object({}) do |(slot, value), acc|
+            acc[slot.to_sym] = value
+          end
+          Atoms::StateSeed.new(root, defaults)
+        end
+      end
+      public :entry_root_atom
+
       def portable_json(rule)
         # Baked envelope wire: no `rule_names` side table, so the
         # canonical artifact bytes stay unchanged (parsanol-ruby#646).
-        Parsanol::Native::Parser.serialize_grammar(atom_for(rule),
+        Parsanol::Native::Parser.serialize_grammar(entry_root_atom(rule),
                                                    include_rule_names: false)
       end
 
@@ -2027,9 +2135,9 @@ module Parsanol
         case node.kind
         when :table then table_rows(node.a)
         when :seq, :alt then node.a.each { |child| collect_tables(child) }
-        when :rep, :opt then collect_tables(node.a)
+        when :rep, :opt, :state_scope then collect_tables(node.a)
         when :pred, :cap then collect_tables(node.b)
-        when :state_push then collect_tables(node.b) if node.b.is_a?(Node)
+        when :state_push, :set then collect_tables(node.b) if node.b.is_a?(Node)
         end
       end
     end

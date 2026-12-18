@@ -234,6 +234,14 @@ module Parsanol
         when :state_push
           Node.new(:state_push, node.a,
                    node.b.is_a?(Node) ? copy(node.b, prefix, local_rules) : node.b)
+        when :set
+          value = node.b.is_a?(Node) ? copy(node.b, prefix, local_rules) : node.b
+          Node.new(:set, node.a, value, node.c)
+        when :state_scope
+          Node.new(:state_scope, copy(node.a, prefix, local_rules))
+        when :switch
+          arms = node.b.map { |matcher, rule| [matcher, qualify_ref(rule, prefix, local_rules)] }
+          Node.new(:switch, node.a, arms, node.c)
         # A qualified reference (`other.rule`) already names its own
         # imported grammar — prefixing would double-qualify it
         # (cross-import references compose: the other grammar's rules
@@ -241,13 +249,17 @@ module Parsanol
         # local rule of the imported document came from its own nested
         # `use` merge and must ride this prefix too (`c.c` -> `b.c.c`).
         when :ref
-          name = node.a.to_s
-          if local_rules&.key?(name) || !name.include?(".")
-            Node.new(:ref, "#{prefix}#{name}")
-          else
-            Node.new(:ref, name)
-          end
+          Node.new(:ref, qualify_ref(node.a.to_s, prefix, local_rules))
         else node
+        end
+      end
+
+      def qualify_ref(name, prefix, local_rules = nil)
+        name = name.to_s
+        if local_rules&.key?(name) || !name.include?(".")
+          "#{prefix}#{name}"
+        else
+          name
         end
       end
     end

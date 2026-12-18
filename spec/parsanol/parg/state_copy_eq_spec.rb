@@ -50,6 +50,7 @@ RSpec.describe "PARG state slot copy and text equality (#1002)" do
         grammar Unset version "1" edition "v2" {
           entry t: t
           state dst: string
+          state missing: string
           t = ((set dst = "keep") (copy missing -> dst))
         }
       G
@@ -60,6 +61,7 @@ RSpec.describe "PARG state slot copy and text equality (#1002)" do
         grammar Kept version "1" edition "v2" {
           entry t: t
           state dst: string
+          state missing: string
           t = ((set dst = "keep") !(copy missing -> dst) (eq dst = "keep"))
         }
       G
@@ -100,24 +102,26 @@ RSpec.describe "PARG state slot copy and text equality (#1002)" do
       expect { unset.parse("t", "", mode: :ruby) }.to raise_error(Parsanol::ParseFailed)
     end
 
-    it "fails on a non-text (stack or counter) slot" do
-      stack_slot, = compile(<<~G)
+    it "is rejected at compile time on a non-text (stack or counter) slot" do
+      stack_src = <<~G
         grammar EqS version "1" edition "v2" {
           entry t: t
           state q: stack
           t = ((push q = "x") (eq q = "x"))
         }
       G
-      expect { stack_slot.parse("t", "", mode: :ruby) }.to raise_error(Parsanol::ParseFailed)
+      expect { compile(stack_src) }
+        .to raise_error(Parsanol::PARG::CompileError, /requires a string slot/)
 
-      counter_slot, = compile(<<~G)
+      counter_src = <<~G
         grammar EqC version "1" edition "v2" {
           entry t: t
           state c: counter
           t = ((inc c) (eq c = "1"))
         }
       G
-      expect { counter_slot.parse("t", "", mode: :ruby) }.to raise_error(Parsanol::ParseFailed)
+      expect { compile(counter_src) }
+        .to raise_error(Parsanol::PARG::CompileError, /requires a string slot/)
     end
   end
 

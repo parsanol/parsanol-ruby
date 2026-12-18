@@ -41,8 +41,16 @@ module Parsanol
       def try(source, context, consume_all)
         # Save position - never consume
         saved = source.bytepos
+        # A lookahead inspects state and captures without mutating them
+        # (#644): writes inside its body are rolled back either way,
+        # matching the Rust engine's scope isolation.
+        mark = context.captures.checkpoint
 
-        matched, = @bound_parslet.apply(source, context, consume_all)
+        matched, = begin
+          @bound_parslet.apply(source, context, consume_all)
+        ensure
+          context.captures.rollback(mark)
+        end
 
         # Always restore
         source.bytepos = saved
