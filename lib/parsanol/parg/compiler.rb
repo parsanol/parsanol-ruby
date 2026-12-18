@@ -302,7 +302,7 @@ module Parsanol
       # The envelope-carried lint payload, kept on the Result in both
       # modes so a `lint: :omit` compile can seal it as a sidecar.
       def lint_meta
-        @lint_meta ||= { "order_warnings" => @envelope_warnings.to_a.uniq }
+        @lint_meta ||= { "order_warnings" => @envelope_warnings.to_a.map(&:to_s).uniq }
       end
 
       # Bake-time self-test (parsanol-ruby#223): replay the grammar's

@@ -66,15 +66,21 @@ module Parsanol
           coverage <file.parg> [--suite DIR] [--json]
                                             rule/capture coverage report
                                             over the grammar's test section
-          lint    <file> [--captures] [--suggest-upgrades] [--json]
+          lint    <file> [--captures] [--suggest-upgrades] [--json] [--baseline FILE]
                                             print lint errors (exit 1) and
                                             warnings; --json emits structured
                                             diagnostics (code/severity/rule/
-                                            line/column/message); --captures
-                                            adds the dead-capture report
-                                            (captures no bindings path
-                                            references); --suggest-upgrades
-                                            adds machine-applicable upgrades
+                                            line/column/message); --baseline FILE
+                                            suppresses reviewed warning
+                                            fingerprints (default:
+                                            <file>.lint-baseline.json); an inline
+                                            `# parg-lint: allow order-dependence`
+                                            line above a rule does the same for
+                                            that rule; --captures adds the
+                                            dead-capture report (captures no
+                                            bindings path references);
+                                            --suggest-upgrades adds
+                                            machine-applicable upgrades
 
         exit codes: 0 success, 1 command failure (tests/lint/parse), 2 usage,
                     3 diff --check below the requested level
@@ -249,12 +255,11 @@ module Parsanol
       def lint
         source = @argv.shift
         unless source
-          warn "usage: parsanol parg lint <file.parg> [--captures] [--suggest-upgrades] [--json]"
+          warn "usage: parsanol parg lint <file.parg> [--captures] [--suggest-upgrades] [--json] [--baseline FILE]"
           return 2
         end
         text = PARG.read_utf8(source)
-        return lint_json(source, text) if @json
-
+        @lint_source_text = text
         tables = @tables_dir || default_tables_dir(source)
         document = Parsanol::PARG::Parser.new(text).parse
         Parsanol::PARG::Imports.merge!(document, [File.dirname(source)],
@@ -262,62 +267,73 @@ module Parsanol
         compiler = Parsanol::PARG::Compiler.new(document, tables)
         document.rules.each_key { |rule| compiler.atom_for(rule) }
 
+        suppressions = lint_suppressions(source, text)
+
+        if @json
+          findings = Lints.diagnostics(document, compiler,
+                                       captures: @captures,
+                                       suggest_upgrades: @suggest_upgrades,
+                                       suppressions: suppressions)
+          errors = findings.count(&:error?)
+          puts JSON.generate({
+                               "ok" => errors.zero?,
+                               "errors" => errors,
+                               "warnings" => findings.count { |finding| finding.severity == :warning },
+                               "diagnostics" => findings.map(&:to_h),
+                             })
+          return errors.zero? ? 0 : 1
+        end
+
         errors = Lints.errors(document, compiler)
         errors.each { |error| puts "error: #{error}" }
         return 1 unless errors.empty?
 
-        Lints.warnings(document, compiler).each { |warning| puts "warning: #{warning}" }
-        if @suggest_upgrades
-          Lints::CoreRuleDuplicates.new.warnings(document, compiler)
-            .each { |upgrade| puts "upgrade: #{upgrade}" }
-        end
-        # ruby#461: --captures is the dead-capture report — the converse
-        # of the compile-time binding validation. A binding naming a
-        # capture the grammar never produces fails the build; a capture
-        # no bindings path references becomes visible here, on demand.
-        if @captures
-          Lints.strategies[:binding_coverage].report(document).each do |rule, captures|
-            captures.each do |capture|
-              puts "rule #{rule}: capture #{capture.inspect} is not referenced by any bindings path"
-            end
+        findings = Lints.diagnostics(document, compiler,
+                                     captures: @captures,
+                                     suggest_upgrades: @suggest_upgrades,
+                                     suppressions: suppressions)
+        findings.each do |finding|
+          case finding.code
+          when "lint.upgrade.core_rule_duplicate"
+            puts "upgrade: #{finding.message}"
+          when "lint.capture_unreferenced"
+            puts finding.message
+          else
+            puts "warning: #{finding.message}"
           end
         end
         0
       rescue Parsanol::PARG::ParseError, Parsanol::PARG::Error => e
         warn "#{e.class}: #{e.message}"
+        if @json
+          diagnostic = Lints.error_diagnostic(@lint_source_text, e)
+          puts JSON.generate({
+                               "ok" => false,
+                               "errors" => 1,
+                               "warnings" => 0,
+                               "diagnostics" => [diagnostic.to_h],
+                             })
+        end
         1
       end
 
-      # Structured lint report: parse errors become one `diagnostics`
-      # entry with a mapped line/column; a clean parse lists every
-      # error/warning/upgrade/capture finding for machine consumption.
-      def lint_json(source, text)
-        tables = @tables_dir || default_tables_dir(source)
-        document = Parsanol::PARG::Parser.new(text).parse
-        Parsanol::PARG::Imports.merge!(document, [File.dirname(source)])
-        compiler = Parsanol::PARG::Compiler.new(document, tables)
-        document.rules.each_key { |rule| compiler.atom_for(rule) }
-        findings = Diagnostics.lint(document, compiler,
-                                    captures: @captures,
-                                    suggest_upgrades: @suggest_upgrades)
-        errors = findings.count(&:error?)
-        payload = {
-          "ok" => errors.zero?,
-          "errors" => errors,
-          "warnings" => findings.count { |finding| finding.severity == :warning },
-          "diagnostics" => findings.map(&:to_h),
-        }
-        puts JSON.generate(payload)
-        errors.zero? ? 0 : 1
-      rescue Parsanol::PARG::ParseError, Parsanol::PARG::Error => e
-        finding = Diagnostics.for_error(text, e)
-        puts JSON.generate({
-                             "ok" => false,
-                             "errors" => 1,
-                             "warnings" => 0,
-                             "diagnostics" => [finding.to_h],
-                           })
-        1
+      # The reviewed-baseline suppression set for `parg lint`: explicit
+      # --baseline FILE, or the sibling <grammar>.lint-baseline.json when
+      # present, plus inline `# parg-lint: allow ...` annotations.
+      def lint_suppressions(source, text)
+        baseline_path = flag_value("--baseline")
+        if baseline_path
+          unless File.file?(baseline_path)
+            raise Parsanol::PARG::Error, "baseline file not found: #{baseline_path}"
+          end
+
+          fingerprints = Lints::Suppressions.load_baseline(baseline_path)
+        else
+          default = "#{source}.lint-baseline.json"
+          fingerprints = File.file?(default) ? Lints::Suppressions.load_baseline(default) : []
+        end
+        Lints::Suppressions.new(fingerprints: fingerprints,
+                                inline_codes: Lints.inline_suppressions(text))
       end
 
       def compile

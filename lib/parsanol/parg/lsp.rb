@@ -614,7 +614,7 @@ module Parsanol
             tables_dir = ENV.fetch("PG_TABLES_DIR", nil) || dirs.first
             compiler = Compiler.new(document, tables_dir)
             document.rules.each_key { |rule| compiler.atom_for(rule) }
-            Diagnostics.lint(document, compiler, warnings: false).each do |finding|
+            Lints.diagnostics(document, compiler, warnings: false).each do |finding|
               line = finding.line ? finding.line - 1 : 0
               character = finding.column ? finding.column - 1 : 0
               diagnostics << diagnostic(line, finding.message,

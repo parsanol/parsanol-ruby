@@ -39,7 +39,6 @@ module Parsanol
     autoload :CLI, "parsanol/parg/cli"
     autoload :Lsp, "parsanol/parg/lsp"
     autoload :Lints, "parsanol/parg/lints"
-    autoload :Diagnostics, "parsanol/parg/diagnostics"
     autoload :TestFailure, "parsanol/parg/test_report"
     autoload :TestDiagnostics, "parsanol/parg/test_report"
     autoload :TestChecks, "parsanol/parg/test_report"
