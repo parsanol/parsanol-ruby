@@ -6,7 +6,8 @@ module Parsanol
     # tree through #visit instead of hand-rolled case statements.
     class Visitor
       CHILDREN = {
-        lit: [], class: [], re: [], ref: [],
+        lit: [], class: [], category: [], named_class: [], shorthand: [],
+        boundary: [], re: [], ref: [],
         seq: :a, alt: :a, rep: %i[a], opt: %i[a], pred: %i[b], cap: %i[b],
         table: []
       }.freeze

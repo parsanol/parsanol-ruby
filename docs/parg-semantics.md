@@ -231,6 +231,47 @@ zero-width primitive besides lookahead.
 
 *Pins: gap G2.*
 
+### T7 — Unicode character classes `\w` `\d` `\s` (and negations), `%c{…}`
+
+Shorthand classes consume one code point from their documented Unicode set:
+
+- `\d` = `\p{Nd}` (decimal numbers); `\D` = its complement;
+- `\s` = `\p{White_Space}`; `\S` = its complement;
+- `\w` = `\p{Alphabetic}` + `\p{M}` + `\p{Nd}` + `\p{Pc}` +
+  `\p{Join_Control}` (UTS#18 word characters — combining marks stay inside a
+  word run); `\W` = its complement.
+
+Named classes `%c{name}` are the documented names `word digit space alpha
+alnum letter upper lower title mark number punct symbol separator control
+blank xdigit ascii any`, each compiling to the property pattern listed in the
+language guide. `%p{code}` general categories keep their U3 semantics.
+
+`%i` / `%s` prefix a literal or class-like primary to force case-insensitive /
+case-sensitive matching; class folding is the engine's Unicode **simple** case
+folding (T2): `ſ`↔`s` and `K`↔`k` fold, `İ`/`ı` do **not** fold to `i`/`I`
+(unlike Python `re`'s IGNORECASE extras). Both engines compile the same
+property patterns and fold via the same regex engine contract.
+
+*Pins: `unicode_classes` (shorthands, named classes, `%i`/`%s`, astral,
+combining, Arabic-Indic digits).*
+
+### T8 — Word boundary `\b` / `\B`
+
+Zero-width; consumes nothing and yields nil. At a position `p` between the
+code point ending at `p` and the code point starting at `p` (either absent at
+input edges = non-word):
+
+```
+\b succeeds  iff  word(left) != word(right)
+\B succeeds  iff  word(left) == word(right)
+```
+
+`word(c)` is the T7 `\w` set. The predicate is injection-exempt (S6): injected
+skip trivia never moves the position it observes.
+
+*Pins: `unicode_word_boundary` (ASCII, CJK, combining marks, astral
+non-word code points, input edges, `\B`).*
+
 ---
 
 ## 4. Combinators
@@ -309,11 +350,15 @@ consuming nothing:
 - `!<x` succeeds iff no such `q` exists.
 
 Bodies are restricted at compile time (X5): a case-sensitive literal is a
-fixed byte window `w[p-|x|, p) = x`; a character class or case-insensitive
-literal is the end-anchored flanking match. Anything else is a compile error.
-The guard is capture-neutral (M3/C5).
+fixed byte window `w[p-|x|, p) = x`; a character class, general category
+(`%p{L}`), named/shorthand class, case-insensitive literal, or an
+alternation/sequence of those (a multi-class union or a fixed class
+sequence) is the end-anchored flanking match; `%i` folds a class behind the
+position. Anything else is a compile error. The guard is capture-neutral
+(M3/C5) and injection-exempt (S6).
 
-*Pins: `lookbehind` (`!< %x61-7A` before `"*"`).*
+*Pins: `lookbehind` (`!< %x61-7A` before `"*"`), `unicode_lookbehind`
+(`&< %p{L}`, `!< %p{L}`, multi-class unions, class sequences, folded class).*
 
 ### C7 — Rule references and recursion
 
@@ -479,9 +524,11 @@ spans asserted by the recovery specs.*
 ### S6 — Lookahead exemption
 
 A lookahead's body is never injection-rewritten: its contract is the raw text
-ahead. Interiors stay exempt even through rule references.
+ahead. Interiors stay exempt even through rule references. Behind-guards and
+the word-boundary predicate (`\b` / `\B`) observe raw adjacent text too: no
+injected skip is placed immediately before them.
 
-*Pins: gap G8.*
+*Pins: `skip_lookahead`, `unicode_word_boundary`, `unicode_lookbehind`.*
 
 ---
 
@@ -718,8 +765,10 @@ artifact lint section; they do not fail compilation.
 ### X5 — Behind-guard bodies
 
 The body of `&<` / `!<` must be a case-sensitive literal, a case-insensitive
-literal, a character class, or a builtin class reference; anything else is a
-compile error (an arbitrary rule has no bounded behind-window).
+literal, a character class, a general category (`%p{L}`), a named or shorthand
+class, a builtin class reference, or an alternation/sequence of those;
+anything else is a compile error (an arbitrary rule has no bounded
+behind-window).
 
 ### X6 — Skip validity
 
@@ -849,6 +898,9 @@ Gaps in the other direction (rules without cases) are in §14.
 | `imports` | I1, T1, C1, C7, K1, B1, A1, A2, M0 | `use` merge, qualified reference `helper.code` |
 | `lookahead` | T1, C1, C5 (negative), C7, M0, A1 | zero-width predicate after a repetition |
 | `lookbehind` | T3, C5 (negative), C6 (both signs), K1, V3, M0, A1, A2 | behind-guard on a class; scan body `( !"*" ANY )` verbatim under C2 |
+| `unicode_classes` | T7, T2, T3, C1, C3, K1, M0, A1 | shorthands `\w`/`\d`/`\s`/`\W`/`\D`, named `%c{letter}`, `%i`/`%s` class fold, astral/CJK/Arabic-Indic/combining |
+| `unicode_lookbehind` | C6, X5, T3, T7, C1, M0, A1 | behind-guard over `%p{L}`/`%p{N}`, multi-class union, class sequence, folded class, negation |
+| `unicode_word_boundary` | T8, C1, T2, M0, A1 | `\b`/`\B` over CJK, combining marks, astral non-word code points, input edges |
 | `nesting` | T3, C1, C2, C3, C7, K1, V4, M0, A1, A2 | nested references; rejected `"a..b"` |
 | `preprocess_table` | D1, D2, B5, B3 (string), M0, A1 | compile-time table expansion; binding preprocess |
 | `rejects` | T3, T5, C1, C3 (0*), C5 (negative), M0, A1 | unclosed quote; empty string accepted |

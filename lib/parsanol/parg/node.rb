@@ -6,7 +6,11 @@ module Parsanol
     #
     # kind + payload slots:
     #   [:lit,   string, fold]            literal; fold = case-insensitive
-    #   [:class, ranges]                  byte ranges [[lo, hi], ...]
+    #   [:class, ranges, fold]            byte ranges [[lo, hi], ...]
+    #   [:category, code, fold]           %p{…} general category
+    #   [:named_class, name, fold]        %c{…} named character class
+    #   [:shorthand, letter, fold]        \w \W \d \D \s \S
+    #   [:boundary, positive]             \b / \B word boundary predicate
     #   [:seq,   items]
     #   [:alt,   branches]                ordered choice
     #   [:rep,   child, min, max]         max nil = unbounded

@@ -305,6 +305,8 @@ module Parsanol
             output << "[:constant, " << atom.value.inspect.inspect << "]"
           when Parsanol::Atoms::Lookbehind
             output << "[:lookbehind, " << atom.count.inspect << ", " << atom.pattern.inspect << ", " << atom.positive.inspect << "]"
+          when Parsanol::Atoms::WordBoundary
+            output << "[:word_boundary, " << atom.positive.inspect << "]"
           # Capturing trivia must precede its Trivia and Ignored parents.
           when Parsanol::Atoms::TriviaCapture
             output << "[:trivia_capture, " << atom.capturers.to_a.sort.inspect << ", "
