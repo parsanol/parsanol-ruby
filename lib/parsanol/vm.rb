@@ -628,6 +628,7 @@ module Parsanol
         when Parsanol::Atoms::Named then nullable?(atom.parslet, depth + 1)
         when Parsanol::Atoms::Ignored then nullable?(atom.wrapped_atom, depth + 1)
         when Parsanol::Atoms::Lookahead then true
+        when Parsanol::Atoms::WordBoundary then true
         when Parsanol::Atoms::Entity, Parsanol::Atoms::Scope
           # rubocop:disable Lint/DuplicateBranch -- Entity/Scope differ only in accessor
           nullable_wrapped?(

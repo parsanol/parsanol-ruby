@@ -165,6 +165,9 @@ module Parsanol
                end
         { "Lookbehind" => { "look" => look,
                             "positive" => atom.positive } }
+      when Parsanol::Atoms::WordBoundary
+        # parsanol-ruby#642: the zero-width word-boundary predicate.
+        { "WordBoundary" => { "positive" => atom.positive } }
       when Parsanol::Atoms::Ignored
         serialize_ignored(atom)
       else

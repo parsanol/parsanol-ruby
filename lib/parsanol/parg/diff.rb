@@ -254,6 +254,8 @@ module Parsanol
           "(look #{look['positive'] ? '&' : '!'} #{render_atom(atoms, look['atom'], depth + 1)})"
         elsif (behind = a["Lookbehind"])
           "(behind #{behind['positive'] ? '&' : '!'} #{behind['look'].inspect})"
+        elsif (boundary = a["WordBoundary"])
+          "(boundary #{boundary['positive'] ? '\\b' : '\\B'})"
         elsif a["Cut"]
           "cut"
         elsif (ignore = a["Ignore"])

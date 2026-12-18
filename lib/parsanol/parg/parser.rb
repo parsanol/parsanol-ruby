@@ -610,9 +610,34 @@ module Parsanol
         when :istr then Node.new(:lit, unquote(token.value), true)
         when :hex then parse_hex(token.value)
         when :category then Node.new(:category, token.value[3..-2])
+        when :named_class then Node.new(:named_class, token.value[3..-2])
+        when :shorthand then Node.new(:shorthand, token.value[1])
+        when :boundary then Node.new(:boundary, token.value[1] == "b")
+        when :fold, :unfold
+          fold_node(parse_primary, token.type == :fold, token.offset)
         when :punct then parse_punctuated(token)
         when :ident then parse_ident(token)
         else raise ParseError.new("unexpected token #{token.type}:#{token.value}", token&.offset)
+        end
+      end
+
+      # `%i` / `%s` prefix a literal or class-like primary and set (or
+      # clear) its case-fold flag — the explicit fold control
+      # (parsanol-ruby#642). The dedicated `%i"..."` istring stays the
+      # literal spelling; this path covers classes, general categories,
+      # named classes and shorthand classes (nesting composes: the
+      # innermost prefix wins).
+      def fold_node(node, fold, offset)
+        case node.kind
+        when :lit
+          Node.new(:lit, node.a, fold)
+        when :class, :category, :named_class, :shorthand
+          Node.new(node.kind, node.a, fold ? true : nil)
+        else
+          raise ParseError.new(
+            "case-fold prefix applies to a literal or character class, " \
+            "got #{node.kind.inspect}", offset
+          )
         end
       end
 
