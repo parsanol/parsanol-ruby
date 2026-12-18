@@ -60,6 +60,9 @@ module Parsanol
         options:
           --tables DIR   directory for alt-from-table data (default:
                          the grammar file's directory)
+          --map FILE     package-aware import map (JSON/YAML) pinning
+                         `use` imports to paths, versions, checksums
+                         (default: parg-imports.json in the grammar dir)
       TEXT
 
       def self.run(argv)
@@ -70,11 +73,16 @@ module Parsanol
         # Under a non-UTF-8 locale ARGV arrives as BINARY; inputs are UTF-8.
         @argv = argv.map { |arg| arg.dup.force_encoding(Encoding::UTF_8) }
         @tables_dir = nil
+        @map_path = nil
       end
 
       def run
         if (index = @argv.index("--tables"))
           @tables_dir = @argv.delete_at(index + 1)
+          @argv.delete_at(index)
+        end
+        if (index = @argv.index("--map"))
+          @map_path = @argv.delete_at(index + 1)
           @argv.delete_at(index)
         end
         @json = !!@argv.delete("--json")
@@ -195,7 +203,8 @@ module Parsanol
         source = @argv.shift
         tables = @tables_dir || default_tables_dir(source)
         document = Parsanol::PARG::Parser.new(PARG.read_utf8(source)).parse
-        Parsanol::PARG::Imports.merge!(document, [File.dirname(source)])
+        Parsanol::PARG::Imports.merge!(document, [File.dirname(source)],
+                                       map: import_map_for(source))
         compiler = Parsanol::PARG::Compiler.new(document, tables)
         document.rules.each_key { |rule| compiler.atom_for(rule) }
 
@@ -483,21 +492,25 @@ module Parsanol
       end
 
       def artifact_for(file)
+        map = import_map_for(file)
         if file.end_with?(".json")
           Parsanol::PARG::Artifact.load(file, tables_dir: @tables_dir || default_tables_dir(file),
-                                              imports_dir: File.dirname(file))
+                                              imports_dir: File.dirname(file),
+                                              import_map: map)
         else
           artifact = compile_source(file)
           Parsanol::PARG::Artifact.from_json(JSON.generate(artifact.envelope),
                                              tables_dir: @tables_dir || default_tables_dir(file),
-                                             imports_dir: File.dirname(file))
+                                             imports_dir: File.dirname(file),
+                                             import_map: map)
         end
       end
 
       def compile_source(file, lint: :inline)
         tables = @tables_dir || default_tables_dir(file)
         document = Parsanol::PARG::Parser.new(PARG.read_utf8(file)).parse
-        Parsanol::PARG::Imports.merge!(document, [File.dirname(file)])
+        Parsanol::PARG::Imports.merge!(document, [File.dirname(file)],
+                                       map: import_map_for(file))
         Parsanol::PARG::Compiler.compile(document, tables_dir: tables, lint: lint)
       end
 
@@ -506,6 +519,14 @@ module Parsanol
       # appends rather than clobbering itself.
       def lint_meta_path(out)
         out.end_with?(".json") ? out.sub(/\.json\z/, ".meta.json") : "#{out}.meta.json"
+      end
+
+      # Package-aware import map: --map when given, else the manifest
+      # discovered beside the grammar (parg-imports.json/.yaml/.yml).
+      def import_map_for(file)
+        return Parsanol::PARG::ImportMap.load(@map_path) if @map_path
+
+        Parsanol::PARG::ImportMap.discover(File.dirname(file))
       end
 
       def default_artifact_name(source)

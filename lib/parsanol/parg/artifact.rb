@@ -22,7 +22,7 @@ module Parsanol
       end
       @verify_json_with_engine = true
 
-      attr_reader :path, :tables_dir, :imports_dir
+      attr_reader :path, :tables_dir, :imports_dir, :import_map
 
       # The whole envelope, exactly the tree a JSON load holds. A packed
       # load assembles it once, here: until then it holds the small
@@ -33,13 +33,14 @@ module Parsanol
         @envelope
       end
 
-      def self.load(path, tables_dir: nil, imports_dir: nil)
+      def self.load(path, tables_dir: nil, imports_dir: nil, import_map: nil)
         # A packed artifact (format v2) opens with its magic: the engine
         # verifies the digest over the bytes and hands back the envelope.
         if Packed.packed?(File.binread(path, 8))
           return from_bytes(File.binread(path), path: path,
                                                 tables_dir: tables_dir || File.dirname(path),
-                                                imports_dir: imports_dir)
+                                                imports_dir: imports_dir,
+                                                import_map: import_map)
         end
 
         # The bake writes <stem>.pargc beside <stem>.json. When it is
@@ -52,13 +53,14 @@ module Parsanol
         if sibling && Packed.packed?(File.binread(sibling, 8))
           return from_bytes(File.binread(sibling), path: path,
                                                    tables_dir: tables_dir || File.dirname(path),
-                                                   imports_dir: imports_dir)
+                                                   imports_dir: imports_dir,
+                                                   import_map: import_map)
         end
 
         text = PARG.read_utf8(path)
         envelope = JSON.parse(text)
         new(envelope, path, tables_dir || File.dirname(path),
-            imports_dir: imports_dir, raw_text: text)
+            imports_dir: imports_dir, raw_text: text, import_map: import_map)
       end
 
       # The <stem>.pargc beside a <stem>.json, when it exists and is not
@@ -75,9 +77,9 @@ module Parsanol
       end
       private_class_method :packed_sibling_of
 
-      def self.from_json(text, tables_dir: nil, imports_dir: nil)
+      def self.from_json(text, tables_dir: nil, imports_dir: nil, import_map: nil)
         new(JSON.parse(text), nil, tables_dir, imports_dir: imports_dir,
-                                               raw_text: text)
+                                               raw_text: text, import_map: import_map)
       end
 
       # A packed artifact (format v2, engine >= 1.7.1): the extension
@@ -90,7 +92,8 @@ module Parsanol
       # +envelope+ assembles the whole tree on its first read. Raises
       # Packed::Error when the engine refuses the data or the extension
       # predates the doors.
-      def self.from_bytes(data, path: nil, tables_dir: nil, imports_dir: nil)
+      def self.from_bytes(data, path: nil, tables_dir: nil, imports_dir: nil,
+                          import_map: nil)
         source = data.b
         unless Packed.packed?(source)
           raise ArtifactError,
@@ -106,7 +109,8 @@ module Parsanol
           raise
         end
         new(envelope, path, tables_dir || (path && File.dirname(path)),
-            imports_dir: imports_dir, packed: { source: source, handle: handle })
+            imports_dir: imports_dir, packed: { source: source, handle: handle },
+            import_map: import_map)
       end
 
       # A JSON artifact as packed bytes (format v2): the engine verifies
@@ -147,8 +151,8 @@ module Parsanol
       # +raw_text+ is the JSON text the artifact was loaded from (the byte
       # tier's proof); +packed+ carries a packed load's bytes and engine
       # handle (+source+, +handle+).
-      def initialize(envelope, path, tables_dir, imports_dir: nil, raw_text: nil,
-                      packed: nil)
+      def initialize(envelope, path, tables_dir, imports_dir: nil, raw_text: nil, # rubocop:disable Metrics/ParameterLists -- artifact-load options
+                      packed: nil, import_map: nil)
         unless envelope["shape"] == SUPPORTED_SHAPE
           raise ArtifactError,
                 "unsupported artifact shape #{envelope['shape'].inspect} " \
@@ -182,6 +186,10 @@ module Parsanol
         # sources when the pure-Ruby path recompiles the embedded source;
         # in-memory artifacts (path nil) pass the directory explicitly.
         @imports_dir = imports_dir
+        # Package-aware imports (parsanol-ruby#649): the manifest used to
+        # resolve pinned `use` imports when the pure-Ruby path recompiles
+        # the embedded source; discovered beside the artifact when absent.
+        @import_map = import_map
         @raw_text = raw_text
         @packed_source = packed && packed[:source]
         if packed && packed[:handle]
@@ -907,7 +915,13 @@ module Parsanol
           dirs = [path ? File.dirname(path) : nil, @imports_dir]
             .compact
             .select { |dir| File.directory?(dir) }
-          Imports.merge!(document, dirs) unless dirs.empty?
+          # Package-aware imports (parsanol-ruby#649): re-resolve pinned
+          # imports through the manifest — explicit, else discovered
+          # beside the artifact/imports dir.
+          map = @import_map || ImportMap.discover_in(dirs)
+          if document.uses.any? && (map || dirs.any?)
+            Imports.merge!(document, dirs, map: map)
+          end
           Compiler.new(document, @tables_dir)
         end
       end

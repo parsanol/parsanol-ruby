@@ -959,6 +959,103 @@ artifact.close          # release the engine handle early (optional)
 - The format, the C ABI and the measurement:
   `parsanol-rs/docs/PACKED-ARTIFACTS.md`.
 
+## Composing grammars: `use` and package-aware imports
+
+`use <name>` at the top of a `.parg` file loads `<name>.parg` from the
+import directories (the grammar's directory plus `PG_IMPORT_DIR` in the LSP)
+and merges it at compile time: every imported rule is renamed
+`<name>.<rule>` (references rewritten, capture names preserved), and
+entries, bindings, preprocess steps, tests, and docs take the same prefix.
+Imports are recursive; the artifact bakes the expansion, so consumers never
+resolve imports at parse time.
+
+### Import maps (pin path, version, checksum)
+
+Package-aware resolution is driven by a manifest discovered beside the
+grammar (`parg-imports.json`, `parg-imports.yaml`, `parg-imports.yml`) or
+passed explicitly with `parsanol parg compile --map FILE`:
+
+```json
+{
+  "version": 1,
+  "import_dirs": ["vendor"],
+  "imports": {
+    "base": {
+      "path": "../base/base.parg",
+      "version": ">=1.0.0 <2.0.0",
+      "checksum": "sha256:4b1c…<64 hex>"
+    }
+  }
+}
+```
+
+- `path` resolves relative to the manifest's directory.
+- `version` is an optional constraint checked against the imported grammar's
+  declared `grammar NAME version "…"`. A bare version is exact; comparators
+  `=`, `>`, `>=`, `<`, `<=`, `~>` (Ruby pessimistic) and `^` (caret) may be
+  combined with commas or whitespace. Missing trailing parts are zero
+  (`1.2` == `1.2.0`); a pre-release sorts below its release.
+- `checksum` is optional but recommended: the SHA-256 of the imported source
+  text with CRLF normalized to LF (`"sha256:<64 hex>"`; bare hex accepted).
+  A mismatch is a compile error naming the import, file, expected and
+  computed digest.
+- An entry may also be a bare path string when only pinning location.
+
+### Deterministic resolution and diagnostics
+
+Resolution order is fixed:
+
+1. an explicit map entry for the `use` name (it always wins, even over a
+   same-named file in the grammar directory);
+2. unless mapped, the manifest's `import_dirs` (declared order), then the
+   call-site import directories (declared order).
+
+Diagnostics are compile errors naming the import and the evidence:
+
+| Condition | Error |
+|---|---|
+| missing | ``import `use NAME` not found in [dirs]`` (plus the map file when one is active) |
+| mapped path absent | ``import `use NAME`: import map entry path "…" does not exist`` |
+| ambiguous | ``ambiguous import `use NAME`: candidates: a/NAME.parg, b/NAME.parg (pin one in an import map entry with "path")`` |
+| cycle | ``import cycle: a -> b -> a`` |
+| duplicate | ``duplicate import `use base` in grammar Main`` |
+| version | ``import `use NAME` version "1.2.0" does not satisfy constraint ">=2.0.0"`` |
+| checksum | ``import `use NAME` checksum mismatch for PATH: expected …, computed …`` |
+
+### Provenance in the artifact
+
+When an import map is active, the compiled envelope carries an additive
+`imports` section — one record per resolved `use` edge, sorted by qualified
+name (deterministic regardless of manifest key or traversal order):
+
+```json
+"imports": [
+  {
+    "name": "base",
+    "qualified": "base",
+    "path": "../base/base.parg",
+    "version": "1.2.0",
+    "checksum": "sha256:…",
+    "resolved_from": "map",
+    "constraint": ">=1.0.0 <2.0.0"
+  }
+]
+```
+
+`path` is relative to the manifest directory with forward slashes (never a
+machine-specific absolute path unless the manifest declared one);
+`checksum` is the resolved source's canonical hash; `resolved_from` is
+`map` or `dirs`. Transitive imports resolve through the same map and are
+recorded under their qualified name (`base.common`), with the same
+version/checksum verification. The section is covered by `checksum` and
+`semantics_hash`, so an imported-source change moves the artifact identity
+even when the root `.parg` text is unchanged. Plain `use` without a
+manifest keeps the legacy envelope byte-identical (no `imports` field).
+
+On the pure-Ruby artifact path, recompilation re-resolves pinned imports
+through the manifest passed to the artifact or discovered beside it; the
+same checks/version rules apply.
+
 ## Importing foreign grammars
 
 `Parsanol::PARG::Import.import(kind, text)` parses a foreign grammar and

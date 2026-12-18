@@ -195,7 +195,26 @@ module Parsanol
         dirs.uniq
       end
 
+      def import_map(uri)
+        path = file_path(uri)
+        path && ImportMap.discover(File.dirname(path))
+      end
+
       def import_uri(uri, name)
+        map = begin
+          import_map(uri)
+        rescue PARG::Error
+          nil
+        end
+        if map && (entry = map[name])
+          path = map.resolve_path(entry)
+          if File.file?(path)
+            expanded = File.expand_path(path)
+            target = "file://#{URI::DEFAULT_PARSER.escape(expanded)}"
+            @import_paths[target] = expanded
+            return target
+          end
+        end
         import_dirs(uri).each do |dir|
           path = File.join(dir, "#{name}.parg")
           next unless File.file?(path)
@@ -531,7 +550,8 @@ module Parsanol
         if document
           dirs = import_dirs(uri)
           begin
-            Imports.merge!(document, dirs) if document.uses.any?
+            map = import_map(uri)
+            Imports.merge!(document, dirs, map: map) if document.uses.any?
           rescue PARG::Error, ParseError => e
             diagnostics << diagnostic(use_line(source, document), e.message)
           end
