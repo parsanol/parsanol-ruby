@@ -15,6 +15,9 @@ module Parsanol
     # - expand `alt from_table` data-driven alternatives (longest-first)
     # - emit the artifact envelope: portable Grammar JSON (the same format the
     #   native engines register), bindings, preprocess steps, checksum
+    # - enforce the portable extension boundary (parsanol-ruby#647): portable
+    #   output refuses host-only `custom` atoms; host-runtime compilation
+    #   marks the artifact `host_only`
     class Compiler
       EPS = :eps
       ANY = :any
@@ -37,8 +40,8 @@ module Parsanol
 
       Result = Struct.new(:atoms, :warnings, :envelope, :lint_meta)
 
-      def self.compile(document, tables_dir: nil, lint: :inline)
-        new(document, tables_dir, lint: lint).compile
+      def self.compile(document, tables_dir: nil, lint: :inline, portable: false)
+        new(document, tables_dir, lint: lint, portable: portable).compile
       end
 
       # Canonical checksum over an envelope (everything except the
@@ -112,7 +115,7 @@ module Parsanol
       # resync walks the rule graph to find the spine body).
       attr_reader :document
 
-      def initialize(document, tables_dir, bindings: nil, lint: :inline)
+      def initialize(document, tables_dir, bindings: nil, lint: :inline, portable: false)
         unless LINT_MODES.include?(lint)
           raise ArgumentError, "lint must be one of #{LINT_MODES.inspect} (got #{lint.inspect})"
         end
@@ -124,6 +127,11 @@ module Parsanol
         # declaration. Data pass-through in phase 1.
         @bindings = bindings
         @lint = lint
+        # parsanol-ruby#647: portable mode refuses host-only extensions
+        # (`custom` atom bindings) before any host class is resolved.
+        # Host-runtime compilation (the default, for backward
+        # compatibility) marks its artifacts `host_only`.
+        @portable = portable
         @atom_cache = {}
         @first_cache = {}.compare_by_identity
         @ref_stack = []
@@ -172,7 +180,40 @@ module Parsanol
         "WSP" => [[0x20, 0x20], [0x09, 0x09]],
       }.freeze
 
+      # The portable extension contract (parsanol-ruby#647). `custom`
+      # atoms bind a Ruby class that exists only in the Ruby host: the
+      # compiled artifact carries a `CustomRef` atom (an unknown tag to
+      # the Rust/Python/TS/wasm runtimes) plus the `customs` section.
+      # Portable output refuses them, naming the atom, its host class,
+      # and the portable replacement surface. The check runs before
+      # atom building/resolution so a missing host class reports the
+      # boundary, not a NameError.
+      PORTABLE_REPLACEMENTS = "state slots (set/state/switch, " \
+                              "push/pop/peek/shift, inc/dec/count, copy/eq) for context-sensitive " \
+                              "matching, alt from_table for data-driven alternatives, and " \
+                              "character classes/literals/predicates for lexical matchers"
+
+      def validate_portable!
+        return unless @portable
+
+        customs = @document.customs
+        return if customs.empty?
+
+        listed = customs.map do |name, class_name|
+          "#{name.inspect} (host class #{class_name.inspect})"
+        end.join(", ")
+        subject = customs.size == 1 ? "custom atom" : "custom atoms"
+        verb = customs.size == 1 ? "is" : "are"
+        raise CompileError,
+              "#{subject} #{listed} #{verb} host-only and cannot be compiled " \
+              "into a portable PARG artifact. Portable replacements: " \
+              "#{PORTABLE_REPLACEMENTS}. Compile a host-runtime grammar " \
+              "instead with portable: false (CLI: parsanol parg compile " \
+              "--host); its artifact is marked host_only."
+      end
+
       def compile
+        validate_portable!
         inject_core_rules!
         expand_left_recursion!
         @document.rules.each_key { |name| atom_for(name) }
@@ -1512,7 +1553,14 @@ module Parsanol
           # the field records the grammar-level declaration.
           envelope["skip"] = @document.skip_source
         end
-        envelope["customs"] = @document.customs unless @document.customs.empty?
+        unless @document.customs.empty?
+          # parsanol-ruby#647: a host-runtime artifact declares its
+          # host-only extension explicitly (customs + host_only) —
+          # portable compiles refuse customs, so any artifact carrying
+          # them is host-only by contract and never looks portable.
+          envelope["customs"] = @document.customs
+          envelope["host_only"] = true
+        end
         envelope["states"] = @document.states unless @document.states.empty?
         envelope["dynamic"] = true if @dynamic
         # Package-aware import provenance (parsanol-ruby#649): additive and

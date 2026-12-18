@@ -70,6 +70,7 @@ RSpec.describe "Artifact stored-grammar lane" do
     "another compiler release baked it" => ->(env) { env["compiler_version"] = "0.0.1" },
     "it reads lookup tables" => ->(env) { env["tables"] = { "units" => "sha256:0" } },
     "it declares custom atoms" => ->(env) { env["customs"] = { "c" => "Object" } },
+    "it is marked host_only" => ->(env) { env["host_only"] = true },
     "it carries runtime state atoms" => ->(env) { env["dynamic"] = true },
     "its source imports another grammar" => ->(env) { env["source"] = "use other\n#{env['source']}" },
   }.each do |reason, change|
