@@ -119,6 +119,13 @@ module Parsanol
 
       SUPPORTED_SHAPE = "parsanol-tree/v2"
 
+      # The explicit envelope schema version (parsanol-rs#1007):
+      # MAJOR.MINOR.PATCH. Absent/null marks a legacy artifact and is
+      # accepted; when present the major must be one this runtime
+      # implements.
+      SUPPORTED_SCHEMA_MAJOR = 1
+      SCHEMA_VERSION_PATTERN = /\A(\d+)\.(\d+)\.(\d+)\z/
+
       # Edition 2 (named trees + explicit spans) is the only edition —
       # edition-1 artifacts are rejected with the fix named.
       SUPPORTED_EDITIONS = [2].freeze
@@ -150,6 +157,7 @@ module Parsanol
                 "a shape bump requires a new engine family, artifacts " \
                 "declaring #{SUPPORTED_SHAPE.inspect} parse identically forever)"
         end
+        validate_schema_version!(envelope["schema_version"])
         bindings = envelope["bindings"]
         validate_bindings!(bindings) unless bindings.nil?
         version = envelope.fetch("binding_version", 1)
@@ -755,6 +763,27 @@ module Parsanol
       # Phase 1 validates the section's shape and exposes it as data.
       def bindings
         @envelope["bindings"]
+      end
+
+      # The explicit schema version (parsanol-rs#1007): absent or null
+      # is a legacy artifact and accepted; present must be a
+      # MAJOR.MINOR.PATCH string whose major this runtime implements.
+      def validate_schema_version!(schema_version)
+        return if schema_version.nil?
+
+        match = schema_version.is_a?(String) && SCHEMA_VERSION_PATTERN.match(schema_version)
+        unless match
+          raise ArtifactError,
+                "artifact schema_version #{schema_version.inspect} is malformed " \
+                "(want MAJOR.MINOR.PATCH; this runtime supports " \
+                "#{SUPPORTED_SCHEMA_MAJOR}.x.y)"
+        end
+        return if match[1].to_i == SUPPORTED_SCHEMA_MAJOR
+
+        raise ArtifactError,
+              "artifact schema_version #{schema_version.inspect} is not supported " \
+              "by this runtime (supports #{SUPPORTED_SCHEMA_MAJOR}.x.y) — upgrade " \
+              "parsanol or recompile the grammar"
       end
 
       BINDINGS_ALLOWED_KEYS = %w[captures entries version].freeze

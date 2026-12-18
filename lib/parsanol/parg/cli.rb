@@ -18,14 +18,18 @@ module Parsanol
         usage: parsanol parg <command> <grammar> [arguments]
 
         commands:
-          compile <file.parg> [-o out.json] [--bindings TARGET|all]
+          compile <file.parg> [-o out.json] [--bindings TARGET|all] [--lint-sidecar]
                                             compile to an artifact envelope;
                                             --bindings also writes one
                                             checksummed per-target binding
                                             artifact beside it (#432);
                                             --model-bindings FILE embeds a
                                             rule -> model sidecar (JSON/YAML)
-                                            in the artifact
+                                            in the artifact;
+                                            --lint-sidecar keeps the
+                                            compile-time lint payload out of
+                                            the artifact and writes it to
+                                            OUT.meta.json (grammars#35)
           bindings <artifact.json>          dump the embedded rule -> model
                                             binding table as JSON (coradoc#307)
           test    <file.parg|artifact.json>   run the grammar's test section
@@ -76,6 +80,7 @@ module Parsanol
         @json = !!@argv.delete("--json")
         @captures = !!@argv.delete("--captures")
         @suggest_upgrades = !!@argv.delete("--suggest-upgrades")
+        @lint_sidecar = !!@argv.delete("--lint-sidecar")
         command = @argv.shift
         case command
         when "compile" then compile
@@ -223,7 +228,8 @@ module Parsanol
       def compile
         source = @argv.shift
         out = flag_value("-o") || default_artifact_name(source)
-        envelope = compile_source(source).envelope
+        result = compile_source(source, lint: @lint_sidecar ? :omit : :inline)
+        envelope = result.envelope
         if (sidecar = flag_value("--model-bindings"))
           envelope = ModelBindings.embed(envelope, ModelBindings.load(sidecar))
         end
@@ -231,7 +237,16 @@ module Parsanol
         # checksum covers (Compiler.seal_json includes the trailing
         # newline).
         File.write(out, Compiler.seal_json(envelope), encoding: Encoding::UTF_8)
-        puts "#{out}  #{envelope['checksum']}  warnings=#{envelope['lint']['order_warnings'].size}"
+        warnings = result.lint_meta["order_warnings"].size
+        puts "#{out}  #{envelope['checksum']}  warnings=#{warnings}"
+        if @lint_sidecar
+          # semalume/grammars#35: compile-time lint payload beside the
+          # runtime artifact, bound to it by artifact_checksum.
+          meta_path = lint_meta_path(out)
+          File.write(meta_path, Compiler.lint_meta_json(envelope, result.lint_meta),
+                     encoding: Encoding::UTF_8)
+          puts "#{meta_path}  #{envelope['checksum']}  warnings=#{warnings}"
+        end
         bindings_targets.each do |target|
           # The declared per-target binding artifacts (#432): one
           # checksummed bindings payload per target, written beside the
@@ -479,11 +494,18 @@ module Parsanol
         end
       end
 
-      def compile_source(file)
+      def compile_source(file, lint: :inline)
         tables = @tables_dir || default_tables_dir(file)
         document = Parsanol::PARG::Parser.new(PARG.read_utf8(file)).parse
         Parsanol::PARG::Imports.merge!(document, [File.dirname(file)])
-        Parsanol::PARG::Compiler.compile(document, tables_dir: tables)
+        Parsanol::PARG::Compiler.compile(document, tables_dir: tables, lint: lint)
+      end
+
+      # The lint sidecar beside an artifact: OUT.sub(/\.json\z/, ".meta.json")
+      # (express.parg.json -> express.parg.meta.json); a non-.json OUT
+      # appends rather than clobbering itself.
+      def lint_meta_path(out)
+        out.end_with?(".json") ? out.sub(/\.json\z/, ".meta.json") : "#{out}.meta.json"
       end
 
       def default_artifact_name(source)
