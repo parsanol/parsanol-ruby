@@ -100,6 +100,52 @@ module Parsanol
         end
       end
 
+      # Whether an expectation key is a capture path ("items[].n") rather
+      # than a plain capture/attribute name (parsanol-ruby#648).
+      def path_key?(key)
+        key.to_s.include?(".") || key.to_s.include?("[")
+      end
+
+      # Resolve a capture path over a capture tree or bound map
+      # (parsanol-ruby#648). Dot segments walk hash keys; a `name[]`
+      # segment unwraps an array field; a plain segment descends arrays
+      # transparently. Returns every matched value (empty when the path
+      # resolves to nothing).
+      def resolve_path(root, path)
+        segments = path.to_s.split(".").reject(&:empty?)
+        values = [root]
+        segments.each do |segment|
+          array = segment.end_with?("[]")
+          name = array ? segment.delete_suffix("[]") : segment
+          values = values.flat_map do |node|
+            children = path_children(node, name)
+            if array
+              children.flat_map { |child| child.is_a?(Array) ? child : [child] }
+            else
+              children
+            end
+          end
+        end
+        values
+      end
+
+      def path_children(node, name)
+        case node
+        when Hash
+          if node.key?(name)
+            [node[name]]
+          elsif node.key?(name.to_sym)
+            [node[name.to_sym]]
+          else
+            []
+          end
+        when Array
+          node.flat_map { |item| path_children(item, name) }
+        else
+          []
+        end
+      end
+
       def collect_captures(shape)
         found = Hash.new { |hash, key| hash[key] = [] }
         queue = [shape]

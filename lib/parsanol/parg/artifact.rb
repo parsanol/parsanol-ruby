@@ -395,64 +395,136 @@ module Parsanol
         tests.filter_map do |test|
           hash = test.is_a?(Document::Test) ? test_to_hash(test) : test
           entry_name = hash["entry"] || entries.first
+          input = hash["input"]
           begin
-            shape = parse_with ? parse_with.call(hash["input"]) : parse(entry_name, hash["input"], mode: mode)
-            case hash["kind"]
-            when "reject"
-              "test #{hash['input'].inspect}: expected the input to be rejected"
-            when "shape"
-              actual = Bindings.canonical(shape)
-              expected = Bindings.canonical(hash["expect"])
-              next if actual == expected
-
-              "test #{hash['input'].inspect}: expected shape #{expected.inspect}, " \
-                "got #{actual.inspect}"
-            when "example"
-              bound = apply_bindings(entry_name, shape)
-              expect = hash["expect"].to_h { |key, value| [key.to_sym, value] }
-              mismatched = expect.reject do |key, value|
-                bound.key?(key) && Bindings.canonical(bound[key]) == Bindings.canonical(value)
-              end
-              next if mismatched.empty?
-
-              "test #{hash['input'].inspect}: expected captures " \
-                "#{mismatched.transform_values(&:inspect).inspect}, got #{bound.inspect}"
-            when "capture"
-              captures = Bindings.collect_captures(shape)
-              mismatched = hash["expect"].reject do |key, value|
-                values = captures[key.to_sym]
-                values && !values.empty? &&
-                  Bindings.canonical(values.first) == Bindings.canonical(value)
-              end
-              next if mismatched.empty?
-
-              actuals = mismatched.keys.to_h do |key|
-                [key, Bindings.canonical(captures[key.to_sym]&.first)]
-              end
-              "test #{hash['input'].inspect}: expected captures " \
-                "#{mismatched.transform_values(&:inspect).inspect}, got #{actuals.inspect}"
-            when "bind" then bind_mismatch(entry_name, shape, hash)
-            end
-          rescue Parsanol::ParseFailed
-            unless hash["kind"] == "reject"
-              "test #{hash['input'].inspect}: expected the input to parse"
+            shape = parse_with ? parse_with.call(input) : parse(entry_name, input, mode: mode)
+            artifact_passing_or_failure(hash, entry_name, shape)
+          rescue Parsanol::ParseFailed => e
+            if hash["kind"] == "reject"
+              artifact_rejection_failure(hash, entry_name, e, input)
+            else
+              TestFailure.new(
+                code: "test.parse_failed", kind: hash["kind"].to_s, entry: entry_name,
+                input: input, offset: TestDiagnostics.failure_offset(e),
+                rule: diagnostic_rule_for(entry_name, input),
+                message: "test #{input.inspect}: expected the input to parse"
+              )
             end
           end
         end
       end
 
-      # parsanol-ruby#414: the whole bound map must equal the expectation
-      # exactly (not the partial `example` match) — the grammar author
-      # pins what the bindings produce, including absent keys and
-      # phantom rows.
-      def bind_mismatch(entry_name, shape, hash)
-        bound = apply_bindings(entry_name, shape)
-        actual = Bindings.canonical(bound)
-        expected = Bindings.canonical(hash["expect"])
-        return nil if actual == expected
+      def artifact_passing_or_failure(hash, entry_name, shape)
+        kind = hash["kind"]
+        input = hash["input"]
+        expected = hash["expect"]
+        case kind
+        when "reject"
+          TestFailure.new(
+            code: "test.reject_accepted", kind: "reject", entry: entry_name,
+            input: input,
+            message: "test #{input.inspect}: expected the input to be rejected"
+          )
+        when "shape"
+          actual = Bindings.canonical(shape)
+          canonical_expected = Bindings.canonical(expected)
+          return nil if actual == canonical_expected
 
-        "test #{hash['input'].inspect}: expected bound #{expected.inspect}, " \
-          "got #{actual.inspect}"
+          TestFailure.new(
+            code: "test.shape_mismatch", kind: "shape", entry: entry_name,
+            input: input, expected: canonical_expected, actual: actual,
+            message: "test #{input.inspect}: expected shape #{canonical_expected.inspect}, " \
+                     "got #{actual.inspect}"
+          )
+        when "example"
+          bound = apply_bindings(entry_name, shape)
+          mismatched = TestChecks.example_mismatches(bound, expected)
+          return nil if mismatched.empty?
+
+          TestFailure.new(
+            code: "test.example_mismatch", kind: "example", entry: entry_name,
+            input: input,
+            expected: Bindings.canonical(mismatched),
+            actual: Bindings.canonical(bound),
+            message: "test #{input.inspect}: expected captures " \
+                     "#{mismatched.transform_values(&:inspect).inspect}, got #{bound.inspect}"
+          )
+        when "capture"
+          mismatched, actuals = TestChecks.capture_mismatches(shape, expected)
+          return nil if mismatched.empty?
+
+          TestFailure.new(
+            code: "test.capture_mismatch", kind: "capture", entry: entry_name,
+            input: input,
+            expected: Bindings.canonical(mismatched),
+            actual: Bindings.canonical(actuals),
+            message: "test #{input.inspect}: expected captures " \
+                     "#{mismatched.transform_values(&:inspect).inspect}, got #{actuals.inspect}"
+          )
+        when "bind"
+          bound = apply_bindings(entry_name, shape)
+          actual = Bindings.canonical(bound)
+          canonical_expected = Bindings.canonical(expected)
+          return nil if actual == canonical_expected
+
+          TestFailure.new(
+            code: "test.bind_mismatch", kind: "bind", entry: entry_name,
+            input: input, expected: canonical_expected, actual: actual,
+            message: "test #{input.inspect}: expected bound " \
+                     "#{canonical_expected.inspect}, got #{actual.inspect}"
+          )
+        end
+      end
+
+      # A rejected input satisfies `reject "x"`; `{ offset: N, rule: "r" }`
+      # pins the failure offset and innermost failing rule
+      # (parsanol-ruby#648). Rule attribution needs the Ruby atom map;
+      # native runs diagnose it through a Ruby parse of the same input.
+      def artifact_rejection_failure(hash, entry_name, error, input)
+        expect = hash["expect"] || {}
+        return nil if expect.empty?
+
+        offset = TestDiagnostics.failure_offset(error)
+        expected = {}
+        actual = {}
+        mismatches = []
+        offset_ok = true
+        if expect.key?("offset") || expect.key?(:offset)
+          want = expect.key?("offset") ? expect["offset"] : expect[:offset]
+          expected["offset"] = want
+          actual["offset"] = offset
+          if offset != want
+            offset_ok = false
+            mismatches << "expected failure offset #{want}, got #{offset.inspect}"
+          end
+        end
+        if expect.key?("rule") || expect.key?(:rule)
+          want = (expect.key?("rule") ? expect["rule"] : expect[:rule]).to_s
+          got = diagnostic_rule_for(entry_name, input)
+          expected["rule"] = want
+          actual["rule"] = got
+          mismatches << "expected failure in rule #{want.inspect}, got #{got.inspect}" if got != want
+        end
+        return nil if mismatches.empty?
+
+        TestFailure.new(
+          code: offset_ok ? "test.reject_rule_mismatch" : "test.reject_offset_mismatch",
+          kind: "reject", entry: entry_name, input: input,
+          offset: offset, rule: actual["rule"], expected: expected, actual: actual,
+          message: "test #{input.inspect}: #{mismatches.join('; ')}"
+        )
+      end
+
+      # The innermost rule owning the atom that failed this input, via a
+      # Ruby diagnostic parse (native causes carry no atom identity).
+      def diagnostic_rule_for(entry_name, input)
+        reporter = TestDiagnostics::RuleReporter.new
+        root_atom(entry_name).parse(input, reporter: reporter)
+        nil
+      rescue Parsanol::ParseFailed => e
+        TestDiagnostics.failure_rule(e, reporter, compiler)
+      rescue PARG::Error, Parsanol::ParseError, KeyError
+        nil
       end
 
       # Best-effort recovery (TODO.sota/1, R1): on success returns

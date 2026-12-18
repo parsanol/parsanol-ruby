@@ -38,7 +38,11 @@ module Parsanol
                                             OUT.meta.json (grammars#35)
           bindings <artifact.json>          dump the embedded rule -> model
                                             binding table as JSON (coradoc#307)
-          test    <file.parg|artifact.json>   run the grammar's test section
+          test    <file.parg|artifact.json> [--suite DIR] [--json]
+                                            run the grammar's test section;
+                                            --json prints a stable report
+                                            (ok, total, passed, failed,
+                                            failures with code/offset/rule)
           parse   <file> [--entry E] INPUT  parse one input; prints the tree
                                             and the bound captures
           check   --source x.parg --artifact y.json
@@ -49,19 +53,31 @@ module Parsanol
                                             line quits, :quit exits)
           doc     <file> [rule]             print rule documentation
           export  <file|artifact.json> --target xgrammar [--recovery]
-          fmt     <file> [--check] | --stdin
                                             lower the compiled artifact to a
                                             decoder-facing grammar (ruby#321)
+          fmt     <file> [--check] | --stdin [--check]
+                                            canonical, idempotent formatter
+                                            for PARG sources; in place by
+                                            default, --check exits 1 when
+                                            not canonical, --stdin prints
           generate <file|artifact.json> --variant V --model model.json
                                             emit the render variant against a
                                             bound attribute map (parsanol-rs#459)
-          lint    <file> [--captures] [--suggest-upgrades]
+          coverage <file.parg> [--suite DIR] [--json]
+                                            rule/capture coverage report
+                                            over the grammar's test section
+          lint    <file> [--captures] [--suggest-upgrades] [--json]
                                             print lint errors (exit 1) and
-                                            warnings; --captures adds the
-                                            dead-capture report (captures no
-                                            bindings path references);
-                                            --suggest-upgrades adds
-                                            machine-applicable upgrades
+                                            warnings; --json emits structured
+                                            diagnostics (code/severity/rule/
+                                            line/column/message); --captures
+                                            adds the dead-capture report
+                                            (captures no bindings path
+                                            references); --suggest-upgrades
+                                            adds machine-applicable upgrades
+
+        exit codes: 0 success, 1 command failure (tests/lint/parse), 2 usage,
+                    3 diff --check below the requested level
 
         options:
           --tables DIR   directory for alt-from-table data (default:
@@ -110,6 +126,7 @@ module Parsanol
         when "export" then export_grammar
         when "generate" then generate_grammar
         when "fmt" then fmt_source
+        when "coverage" then coverage
         when "diff" then diff_artifacts
         when "bindings" then dump_bindings
         when "lsp" then Lsp.new.run && 0
@@ -125,7 +142,8 @@ module Parsanol
         # diagnostics instead of scraping text.
         warn "#{e.class}: #{e.message}"
         if @json
-          payload = { "error" => { "class" => e.class.name, "message" => e.message } }
+          payload = { "ok" => false,
+                      "error" => { "class" => e.class.name, "message" => e.message } }
           diagnostic = error_diagnostic(e)
           payload["diagnostic"] = diagnostic if diagnostic
           puts JSON.generate(payload)
@@ -182,9 +200,14 @@ module Parsanol
       # raises the parser's error — never a partial reformat.
       def fmt_source
         if @argv.delete("--stdin")
-          formatted = Formatter.format($stdin.read)
-          return 0 if @argv.include?("--check")
+          text = $stdin.read
+          formatted = Formatter.format(text)
+          if @argv.delete("--check")
+            return 0 if text == formatted
 
+            warn "stdin: not canonical (run parg fmt --stdin to see the canonical form)"
+            return 1
+          end
           print formatted
           return 0
         end
@@ -221,11 +244,19 @@ module Parsanol
       # `parg lint FILE`: the lint suite on one grammar — errors
       # first (exit 1), then every warning including the advisory
       # strategies. --suggest-upgrades adds the machine-applicable
-      # upgrade suggestions on top.
+      # upgrade suggestions on top. --json returns structured diagnostics
+      # (code/severity/rule/line/column/message, parsanol-ruby#648).
       def lint
         source = @argv.shift
+        unless source
+          warn "usage: parsanol parg lint <file.parg> [--captures] [--suggest-upgrades] [--json]"
+          return 2
+        end
+        text = PARG.read_utf8(source)
+        return lint_json(source, text) if @json
+
         tables = @tables_dir || default_tables_dir(source)
-        document = Parsanol::PARG::Parser.new(PARG.read_utf8(source)).parse
+        document = Parsanol::PARG::Parser.new(text).parse
         Parsanol::PARG::Imports.merge!(document, [File.dirname(source)],
                                        map: import_map_for(source))
         compiler = Parsanol::PARG::Compiler.new(document, tables)
@@ -254,6 +285,38 @@ module Parsanol
         0
       rescue Parsanol::PARG::ParseError, Parsanol::PARG::Error => e
         warn "#{e.class}: #{e.message}"
+        1
+      end
+
+      # Structured lint report: parse errors become one `diagnostics`
+      # entry with a mapped line/column; a clean parse lists every
+      # error/warning/upgrade/capture finding for machine consumption.
+      def lint_json(source, text)
+        tables = @tables_dir || default_tables_dir(source)
+        document = Parsanol::PARG::Parser.new(text).parse
+        Parsanol::PARG::Imports.merge!(document, [File.dirname(source)])
+        compiler = Parsanol::PARG::Compiler.new(document, tables)
+        document.rules.each_key { |rule| compiler.atom_for(rule) }
+        findings = Diagnostics.lint(document, compiler,
+                                    captures: @captures,
+                                    suggest_upgrades: @suggest_upgrades)
+        errors = findings.count(&:error?)
+        payload = {
+          "ok" => errors.zero?,
+          "errors" => errors,
+          "warnings" => findings.count { |finding| finding.severity == :warning },
+          "diagnostics" => findings.map(&:to_h),
+        }
+        puts JSON.generate(payload)
+        errors.zero? ? 0 : 1
+      rescue Parsanol::PARG::ParseError, Parsanol::PARG::Error => e
+        finding = Diagnostics.for_error(text, e)
+        puts JSON.generate({
+                             "ok" => false,
+                             "errors" => 1,
+                             "warnings" => 0,
+                             "diagnostics" => [finding.to_h],
+                           })
         1
       end
 
@@ -350,32 +413,102 @@ module Parsanol
 
       def test
         target = @argv.shift
+        unless target
+          warn "usage: parsanol parg test <file.parg|artifact.json> [--suite DIR] [--json]"
+          return 2
+        end
         if File.directory?(target)
-          return batch(target) { |file| artifact_for(file).run_tests }
+          return batch(target, &:run_tests)
         end
 
-        artifact = artifact_for(target)
+        artifact = artifact_for_test(target)
         failures = artifact.run_tests
         suite_dir = flag_value("--suite")
         suites = suite_dir ? Parsanol::PARG::Suite.load(suite_dir) : {}
         suites.each_value do |tests|
           failures.concat(artifact.run_test_list(tests))
         end
-        if failures.empty?
-          if @json
-            puts JSON.generate({ "ok" => true, "failures" => [] })
-          else
-            puts suites.empty? ? "all tests pass" : "all tests pass (#{suites.keys.join(', ')})"
-          end
-          0
+        total = artifact.envelope.fetch("tests", []).size +
+          suites.values.sum(&:size)
+        report_test_result(failures, total, suites)
+      end
+
+      # Stable test report (parsanol-ruby#648): ok/total/passed/failed and
+      # structured failures with codes and offsets. Exit 0 pass, 1 fail.
+      def report_test_result(failures, total, suites)
+        failed = failures.size
+        passed = [total - failed, 0].max
+        if @json
+          puts JSON.generate({
+                               "ok" => failures.empty?,
+                               "total" => total,
+                               "passed" => passed,
+                               "failed" => failed,
+                               "failures" => failures.map(&:to_h),
+                             })
+        elsif failures.empty?
+          puts suites.empty? ? "all tests pass" : "all tests pass (#{suites.keys.join(', ')})"
         else
-          if @json
-            puts JSON.generate({ "ok" => false, "failures" => failures })
-          else
-            failures.each { |failure| warn failure }
-          end
-          1
+          failures.each { |failure| warn failure }
         end
+        failures.empty? ? 0 : 1
+      end
+
+      # `parg coverage FILE [--suite DIR] [--json]`: rule/capture coverage
+      # over the grammar's test section (parsanol-ruby#648).
+      def coverage
+        file = @argv.shift
+        unless file
+          warn "usage: parsanol parg coverage <file.parg> [--suite DIR] [--json]"
+          return 2
+        end
+        document = Parsanol::PARG::Parser.new(PARG.read_utf8(file)).parse
+        Parsanol::PARG::Imports.merge!(document, [File.dirname(file)])
+        extra_tests = []
+        suite_dir = flag_value("--suite")
+        if suite_dir
+          Parsanol::PARG::Suite.load(suite_dir).each_value do |tests|
+            extra_tests.concat(tests)
+          end
+        end
+        report = Coverage.report(
+          document,
+          tables_dir: @tables_dir || default_tables_dir(file),
+          extra_tests: extra_tests,
+        )
+        if @json
+          puts JSON.generate(report)
+        else
+          print_coverage(report)
+        end
+        0
+      rescue Parsanol::PARG::Error, Parsanol::ParseFailed => e
+        warn "#{e.class}: #{e.message}"
+        if @json
+          puts JSON.generate({ "ok" => false,
+                               "error" => { "class" => e.class.name, "message" => e.message } })
+        end
+        1
+      end
+
+      def print_coverage(report)
+        rules = report["rules"]
+        captures = report["captures"]
+        puts "rule coverage: #{rules['covered']}/#{rules['total']} " \
+             "(#{percent(rules['covered'], rules['total'])})"
+        puts "uncovered rules: #{rules['uncovered'].join(', ')}" unless rules["uncovered"].empty?
+        puts "capture coverage: #{captures['observed'].size}/#{captures['declared'].size} observed " \
+             "(#{percent(captures['observed'].size, captures['declared'].size)}), " \
+             "#{captures['asserted'].size}/#{captures['declared'].size} asserted " \
+             "(#{percent(captures['asserted'].size, captures['declared'].size)})"
+        puts "unobserved captures: #{captures['unobserved'].join(', ')}" unless captures["unobserved"].empty?
+        puts "unasserted captures: #{captures['unasserted'].join(', ')}" unless captures["unasserted"].empty?
+      end
+
+      def percent(part, total)
+        return "100.0%" if total.zero?
+
+        format("%.1f%%", part * 100.0 / total)
       end
 
       def schema
@@ -552,6 +685,23 @@ module Parsanol
         end
       end
 
+      # The test command builds artifacts with the test gate off so a
+      # failing test section yields the structured failure report instead
+      # of only the CompileError text (parsanol-ruby#648).
+      def artifact_for_test(file)
+        return artifact_for(file) if file.end_with?(".json")
+
+        tables = @tables_dir || default_tables_dir(file)
+        document = Parsanol::PARG::Parser.new(PARG.read_utf8(file)).parse
+        Parsanol::PARG::Imports.merge!(document, [File.dirname(file)],
+                                       map: import_map_for(file))
+        result = Parsanol::PARG::Compiler.compile(document, tables_dir: tables,
+                                                            enforce_tests: false)
+        Parsanol::PARG::Artifact.from_json(JSON.generate(result.envelope),
+                                           tables_dir: tables,
+                                           imports_dir: File.dirname(file))
+      end
+
       # Local commands (test/parse/doc/export) compile host-capable so a
       # Ruby-host grammar with `custom` atoms still runs; only the
       # artifact bake (`compile`) defaults to portable (parsanol-ruby#647).
@@ -585,9 +735,30 @@ module Parsanol
 
       # Batch mode: run a command over every *.parg in a directory.
       def batch(target)
+        if @json
+          failures = []
+          total = 0
+          Dir.glob(File.join(target, "*.parg")).each do |file|
+            artifact = artifact_for_test(file)
+            total += artifact.envelope.fetch("tests", []).size
+            yield(artifact).each do |failure|
+              failures << failure.to_h.merge("file" => file)
+            end
+          end
+          failed = failures.size
+          puts JSON.generate({
+                               "ok" => failures.empty?,
+                               "total" => total,
+                               "passed" => [total - failed, 0].max,
+                               "failed" => failed,
+                               "failures" => failures,
+                             })
+          return failures.empty? ? 0 : 1
+        end
+
         failures = {}
         Dir.glob(File.join(target, "*.parg")).each do |file|
-          result = yield artifact_for(file)
+          result = yield artifact_for_test(file)
           failures[file] = result unless result.empty?
         end
         if failures.empty?

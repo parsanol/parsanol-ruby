@@ -40,8 +40,10 @@ module Parsanol
 
       Result = Struct.new(:atoms, :warnings, :envelope, :lint_meta)
 
-      def self.compile(document, tables_dir: nil, lint: :inline, portable: false)
-        new(document, tables_dir, lint: lint, portable: portable).compile
+      def self.compile(document, tables_dir: nil, lint: :inline, portable: false,
+                       enforce_tests: true)
+        new(document, tables_dir, lint: lint, portable: portable)
+          .compile(enforce_tests: enforce_tests)
       end
 
       # Canonical checksum over an envelope (everything except the
@@ -255,7 +257,10 @@ module Parsanol
         "any" => '[\x00-\u{10ffff}]',
       }.freeze
 
-      def compile
+      # enforce_tests: false builds the envelope even when the in-file
+      # tests fail, so `parg test --json` can report the structured
+      # failures instead of only the CompileError text (parsanol-ruby#648).
+      def compile(enforce_tests: true)
         validate_portable!
         inject_core_rules!
         expand_left_recursion!
@@ -271,11 +276,13 @@ module Parsanol
         @warnings = Lints.warnings(@document, self).map(&:to_s)
         @envelope_warnings = Lints.envelope_warnings(@document, self)
         failures = run_tests
-        raise CompileError, failures.join("\n") unless failures.empty?
+        raise CompileError, failures.join("\n") if enforce_tests && !failures.empty?
 
         envelope = build_envelope
-        failures = self.class.self_test(envelope, tables_dir: @tables_dir)
-        raise CompileError, failures.join("\n") unless failures.empty?
+        if enforce_tests
+          failures = self.class.self_test(envelope, tables_dir: @tables_dir)
+          raise CompileError, failures.join("\n") unless failures.empty?
+        end
 
         # The validation receipt: what this bake actually checked, inside
         # the envelope the checksums cover. "valid/validated" is then an
@@ -284,8 +291,8 @@ module Parsanol
           "lint_errors" => 0, # compile raises on lint errors before this
           "lint_warnings" => @envelope_warnings.size,
           "tests_total" => @document.tests.size,
-          "tests_failures" => 0, # run_tests raises on failures before this
-          "self_test" => Native.available?,
+          "tests_failures" => failures.size,
+          "self_test" => enforce_tests && Native.available?,
         }
         envelope["checksum"] = Compiler.checksum(envelope)
 
@@ -927,7 +934,66 @@ module Parsanol
         run_tests
       end
 
+      # Atom object -> owning rule name, innermost rule first
+      # (parsanol-ruby#648). Used to attribute a failed parse to the rule
+      # whose body built the failing atom.
+      def rule_atom_owners
+        @rule_atom_owners ||= begin
+          owners = {}.compare_by_identity
+          seen = {}
+          loop do
+            pending = @document.rules.keys.reject { |name| seen[name] }
+            break if pending.empty?
+
+            pending.each do |name|
+              seen[name] = true
+              walk_atom_owners(atom_for(name), name.to_s, [], owners)
+            end
+          end
+          owners
+        end
+      end
+
+      def rule_name_for_atom(atom)
+        return nil if atom.nil?
+
+        rule_atom_owners[atom]
+      end
+
       private
+
+      def walk_atom_owners(atom, current_rule, stack, owners)
+        return if atom.nil?
+
+        owners[atom] ||= current_rule
+        return if stack.include?(atom.object_id)
+
+        stack = stack + [atom.object_id]
+        case atom
+        when Atoms::Entity
+          walk_atom_owners(atom.parslet, atom.rule_name.to_s, stack, owners)
+        when Atoms::Named, Atoms::Repetition, Atoms::Cut
+          walk_atom_owners(atom.parslet, current_rule, stack, owners)
+        when Atoms::Sequence
+          atom.parslets.each { |child| walk_atom_owners(child, current_rule, stack, owners) }
+        when Atoms::Alternative
+          atom.alternatives.each { |child| walk_atom_owners(child, current_rule, stack, owners) }
+        when Atoms::Lookahead
+          walk_atom_owners(atom.bound_parslet, current_rule, stack, owners)
+        when Atoms::Ignored
+          walk_atom_owners(atom.wrapped_atom, current_rule, stack, owners)
+        when Atoms::Capture
+          walk_atom_owners(atom.inner_atom, current_rule, stack, owners)
+        when Atoms::StateSet, Atoms::StatePush
+          walk_atom_owners(atom.atom, current_rule, stack, owners)
+        end
+      end
+
+      # Hook for the coverage tracer (parsanol-ruby#648): the default rule
+      # reference atom. A subclass may return a tracing Entity.
+      def build_entity(name, &)
+        Atoms::Entity.new(name, &)
+      end
 
       # In-file grammar tests run at compile time: the build fails when an
       # accept/example test does not parse or an example's expected capture
@@ -1045,54 +1111,136 @@ module Parsanol
         @document.tests.filter_map do |test|
           entry_name = test.entry || default_entry
           rule = @document.entries.fetch(entry_name)
+          reporter = TestDiagnostics::RuleReporter.new
           begin
-            shape = atom_for(rule).parse(test.input)
-            case test.kind
-            when :reject
-              "test #{test.input.inspect}: expected the input to be rejected"
-            when :shape
-              actual = Bindings.canonical(shape)
-              expected = Bindings.canonical(test.expect)
-              next if actual == expected
-
-              "test #{test.input.inspect}: expected shape #{expected.inspect}, " \
-                "got #{actual.inspect}"
-            when :example
-              bindings = binding_list(rule)
-              if bindings.empty?
-                raise CompileError,
-                      "example tests need a bindings section (use `capture` " \
-                      "for raw-capture assertions)"
-              end
-              bound = Bindings.apply(view, { "bindings" => bindings }, shape)
-              mismatched = test.expect.reject do |key, value|
-                bound.key?(key) && Bindings.canonical(bound[key]) == Bindings.canonical(value)
-              end
-              next if mismatched.empty?
-
-              "test #{test.input.inspect}: expected captures " \
-                "#{mismatched.transform_values(&:inspect).inspect}, got #{bound.inspect}"
-            when :capture
-              captures = Bindings.collect_captures(shape)
-              mismatched = test.expect.reject do |key, value|
-                values = captures[key.to_sym]
-                values && !values.empty? &&
-                  Bindings.canonical(values.first) == Bindings.canonical(value)
-              end
-              next if mismatched.empty?
-
-              actuals = mismatched.keys.to_h do |key|
-                [key, Bindings.canonical(captures[key.to_sym]&.first)]
-              end
-              "test #{test.input.inspect}: expected captures " \
-                "#{mismatched.transform_values(&:inspect).inspect}, got #{actuals.inspect}"
-            end
-          rescue Parsanol::ParseFailed
-            unless test.kind == :reject
-              "test #{test.input.inspect}: expected the input to parse"
+            shape = atom_for(rule).parse(test.input, reporter: reporter)
+            passing_or_failure(test, entry_name, rule, view, shape)
+          rescue Parsanol::ParseFailed => e
+            if test.kind == :reject
+              rejection_failure(test, entry_name, e, reporter)
+            else
+              parse_failure(test, entry_name, e, reporter)
             end
           end
         end
+      end
+
+      def passing_or_failure(test, entry_name, rule, view, shape)
+        case test.kind
+        when :reject
+          TestFailure.new(
+            code: "test.reject_accepted", kind: "reject", entry: entry_name,
+            input: test.input,
+            message: "test #{test.input.inspect}: expected the input to be rejected"
+          )
+        when :shape
+          actual = Bindings.canonical(shape)
+          expected = Bindings.canonical(test.expect)
+          return nil if actual == expected
+
+          TestFailure.new(
+            code: "test.shape_mismatch", kind: "shape", entry: entry_name,
+            input: test.input, expected: expected, actual: actual,
+            message: "test #{test.input.inspect}: expected shape #{expected.inspect}, " \
+                     "got #{actual.inspect}"
+          )
+        when :example
+          bindings = binding_list(rule)
+          if bindings.empty?
+            raise CompileError,
+                  "example tests need a bindings section (use `capture` " \
+                  "for raw-capture assertions)"
+          end
+          bound = Bindings.apply(view, { "bindings" => bindings }, shape)
+          mismatched = TestChecks.example_mismatches(bound, test.expect)
+          return nil if mismatched.empty?
+
+          TestFailure.new(
+            code: "test.example_mismatch", kind: "example", entry: entry_name,
+            input: test.input,
+            expected: Bindings.canonical(mismatched),
+            actual: Bindings.canonical(bound),
+            message: "test #{test.input.inspect}: expected captures " \
+                     "#{mismatched.transform_values(&:inspect).inspect}, got #{bound.inspect}"
+          )
+        when :capture
+          mismatched, actuals = TestChecks.capture_mismatches(shape, test.expect)
+          return nil if mismatched.empty?
+
+          TestFailure.new(
+            code: "test.capture_mismatch", kind: "capture", entry: entry_name,
+            input: test.input,
+            expected: Bindings.canonical(mismatched),
+            actual: Bindings.canonical(actuals),
+            message: "test #{test.input.inspect}: expected captures " \
+                     "#{mismatched.transform_values(&:inspect).inspect}, got #{actuals.inspect}"
+          )
+        when :bind
+          actual = Bindings.canonical(shape_bound_for(rule, view, shape))
+          expected = Bindings.canonical(test.expect)
+          return nil if actual == expected
+
+          TestFailure.new(
+            code: "test.bind_mismatch", kind: "bind", entry: entry_name,
+            input: test.input, expected: expected, actual: actual,
+            message: "test #{test.input.inspect}: expected bound " \
+                     "#{expected.inspect}, got #{actual.inspect}"
+          )
+        end
+      end
+
+      def shape_bound_for(rule, view, shape)
+        bindings = binding_list(rule)
+        return {} if bindings.empty?
+
+        Bindings.apply(view, { "bindings" => bindings }, shape)
+      end
+
+      def parse_failure(test, entry_name, error, reporter)
+        TestFailure.new(
+          code: "test.parse_failed", kind: test.kind.to_s, entry: entry_name,
+          input: test.input, offset: TestDiagnostics.failure_offset(error),
+          rule: TestDiagnostics.failure_rule(error, reporter, self),
+          message: "test #{test.input.inspect}: expected the input to parse"
+        )
+      end
+
+      # A rejected input satisfies `reject "x"`; with an expectation block
+      # `{ offset: N, rule: "name" }` the failure offset (byte) and the
+      # innermost failing rule are pinned too (parsanol-ruby#648).
+      def rejection_failure(test, entry_name, error, reporter)
+        expect = test.expect || {}
+        return nil if expect.empty?
+
+        offset = TestDiagnostics.failure_offset(error)
+        expected = {}
+        actual = {}
+        mismatches = []
+        offset_ok = true
+        if expect.key?(:offset) || expect.key?("offset")
+          want = expect.key?(:offset) ? expect[:offset] : expect["offset"]
+          expected["offset"] = want
+          actual["offset"] = offset
+          if offset != want
+            offset_ok = false
+            mismatches << "expected failure offset #{want}, got #{offset.inspect}"
+          end
+        end
+        if expect.key?(:rule) || expect.key?("rule")
+          want = expect.key?(:rule) ? expect[:rule] : expect["rule"]
+          got = TestDiagnostics.failure_rule(error, reporter, self)
+          expected["rule"] = want.to_s
+          actual["rule"] = got
+          mismatches << "expected failure in rule #{want.to_s.inspect}, got #{got.inspect}" if got != want.to_s
+        end
+        return nil if mismatches.empty?
+
+        TestFailure.new(
+          code: offset_ok ? "test.reject_rule_mismatch" : "test.reject_offset_mismatch",
+          kind: "reject", entry: entry_name, input: test.input,
+          offset: offset, rule: actual["rule"], expected: expected, actual: actual,
+          message: "test #{test.input.inspect}: #{mismatches.join('; ')}"
+        )
       end
 
       # Only consulted when a test omits its entry: a multi-entry
@@ -1286,7 +1434,7 @@ module Parsanol
             # unless the grammar defines its own rule of the same name.
             Atoms::Re.new(class_pattern(BUILTIN_CLASSES[node.a]))
           else
-            Atoms::Entity.new(node.a) { atom_for(node.a) }
+            build_entity(node.a) { atom_for(node.a) }
           end
         when :table
           ignore_case = node.c == true

@@ -120,25 +120,63 @@ module Parsanol
             # Whole-tree assertion: the expectation is an arbitrary value
             # (text, array, object), not a capture-name map.
             expect_pairs = parse_test_value
-          elsif Document::PAIR_KINDS.include?(kind) &&
+          elsif (Document::PAIR_KINDS.include?(kind) || kind == "reject") &&
               peek&.type == :punct && peek.value == "{"
-            advance
-            skip_newlines
-            until peek&.type == :punct && peek.value == "}"
-              key = ident.value
-              punct(":")
-              expect_pairs[key.to_sym] = parse_test_value
-              skip_newlines
-              advance if peek&.type == :punct && peek.value == ","
-              skip_newlines
-            end
-            punct("}")
+            expect_pairs = parse_test_pairs(kind)
           end
           document.tests << Document::Test.new(entry, kind.to_sym, input, expect_pairs)
           skip_newlines
         end
         punct("}")
         skip_newlines
+      end
+
+      # `{ key: value, ... }` expectations. Keys may be capture paths
+      # (`items[].n`, `pair.number`) — stored as strings; plain keys keep
+      # their symbol spelling. `reject` accepts only `offset` / `rule`
+      # (parsanol-ruby#648).
+      def parse_test_pairs(kind)
+        punct("{")
+        skip_newlines
+        pairs = {}
+        until peek&.type == :punct && peek.value == "}"
+          key_token = peek
+          key = parse_path
+          punct(":")
+          value = parse_test_value
+          validate_reject_pair!(key, value, key_token) if kind == "reject"
+          pairs[test_key(key)] = value
+          skip_newlines
+          advance if peek&.type == :punct && peek.value == ","
+          skip_newlines
+        end
+        punct("}")
+        pairs
+      end
+
+      def test_key(path)
+        path.include?(".") || path.include?("[") ? path : path.to_sym
+      end
+
+      def validate_reject_pair!(key, value, key_token)
+        offset = key_token&.offset
+        unless %w[offset rule].include?(key)
+          raise ParseError.new(
+            "reject expectation key #{key.inspect} is not supported " \
+            "(use offset or rule)", offset
+          )
+        end
+        if key == "offset" && !(value.is_a?(Integer) && value >= 0)
+          raise ParseError.new(
+            "reject offset must be a non-negative integer, got #{value.inspect}",
+            offset,
+          )
+        end
+        return unless key == "rule" && !(value.is_a?(String) && !value.empty?)
+
+        raise ParseError.new(
+          "reject rule must be a rule name string, got #{value.inspect}", offset
+        )
       end
 
       # Expectation values: strings, numbers, true/false/null, arrays, and

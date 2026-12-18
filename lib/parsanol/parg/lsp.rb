@@ -30,6 +30,23 @@ module Parsanol
 
       KEYWORDS = (%w[version test accept reject example use] + Parser::KEYWORDS).uniq.freeze
 
+      KEYWORD_DOCS = {
+        "grammar" => "grammar header: `grammar Name version \"x\" { ... }`",
+        "entry" => "entry alias: `entry name: rule`",
+        "test" => "in-file test block: `test [entry] { accept/reject/capture/example/shape/bind ... }`",
+        "accept" => "test assertion: the input must parse",
+        "reject" => "test assertion: the input must fail to parse; optional `{ offset: N, rule: \"r\" }`",
+        "example" => "test assertion: bound attribute map (partial match)",
+        "capture" => "test assertion: raw capture tree (or `as` capture declaration)",
+        "shape" => "test assertion: whole canonical parse tree",
+        "bind" => "test assertion: exact bound attribute map",
+        "as" => "capture: `expr as name` names the matched value",
+        "bindings" => "attribute binding section: `bindings rule { capture -> path (type) }`",
+        "preprocess" => "binding preprocess steps (table_lookup, const_map, rename, ...)",
+        "use" => "import: `use name` loads name.parg from the import directories",
+        "skip" => "trivia declaration: `skip = whitespace_rule`",
+      }.freeze
+
       COMPLETION_KEYWORDS = KEYWORDS.map do |keyword|
         { "label" => keyword, "kind" => 14 }
       end.freeze
@@ -113,6 +130,8 @@ module Parsanol
           uri = message.dig("params", "textDocument", "uri")
           @documents.delete(uri)
           @parsed.delete(uri)
+          notify("textDocument/publishDiagnostics",
+                 "uri" => uri, "diagnostics" => [])
         when "textDocument/codeAction"
           respond(message, code_action(message["params"]))
         when "textDocument/formatting"
@@ -345,7 +364,7 @@ module Parsanol
         end
 
         resolved = resolve(uri, word)
-        return nil unless resolved
+        return keyword_hover(word) unless resolved
 
         definition = resolved[:definition]
         return nil unless definition
@@ -356,6 +375,13 @@ module Parsanol
                   "`#{resolved[:name]}`\n\n#{definition.docs}"
                 end
         { "contents" => { "kind" => "markdown", "value" => value } }
+      end
+
+      def keyword_hover(word)
+        doc = KEYWORD_DOCS[word]
+        return nil unless doc
+
+        { "contents" => { "kind" => "markdown", "value" => "`#{word}` — #{doc}" } }
       end
 
       def definition(uri, position)
@@ -443,7 +469,8 @@ module Parsanol
           items << { "label" => name, "kind" => 18, "detail" => "rule" }
         end
         document = parsed(uri)
-        (document&.uses || []).each do |import|
+        uses = document ? document.uses : use_names(source)
+        uses.each do |import|
           target = import_uri(uri, import)
           next unless target
 
@@ -453,6 +480,15 @@ module Parsanol
           end
         end
         { "isIncomplete" => false, "items" => items }
+      end
+
+      # `use name` lines from a source that does not parse yet: completion
+      # still offers the imported rules while the author is mid-edit.
+      def use_names(source)
+        source.to_s.lines.filter_map do |line|
+          match = line.match(/^\s*use\s+([A-Za-z_][A-Za-z0-9_]*)/)
+          match && match[1]
+        end
       end
 
       # ---- semantic tokens -------------------------------------------------
@@ -549,7 +585,8 @@ module Parsanol
           line, character = offset_position(source, e.offset)
           code = "grammar_parse_error"
           diagnostics << diagnostic(
-            line, e.message, character: character, length: 1, code: code,
+            line, e.message, character: character, code: code,
+                             end_character: line_end(source, line, character),
                              data: {
                                "code" => code,
                                "offset" => e.offset,
@@ -568,30 +605,55 @@ module Parsanol
             map = import_map(uri)
             Imports.merge!(document, dirs, map: map) if document.uses.any?
           rescue PARG::Error, ParseError => e
-            diagnostics << diagnostic(use_line(source, document), e.message,
-                                      code: "import_error",
-                                      data: { "code" => "import_error" })
+            line = use_line(source, document)
+            diagnostics << diagnostic(line, e.message, code: "import_error",
+                                                       end_character: line_end(source, line, 0),
+                                                       data: { "code" => "import_error" })
           end
           begin
             tables_dir = ENV.fetch("PG_TABLES_DIR", nil) || dirs.first
             compiler = Compiler.new(document, tables_dir)
             document.rules.each_key { |rule| compiler.atom_for(rule) }
-            Lints.errors(document, compiler).each do |error|
-              diagnostics << diagnostic(rule_line(source, error[/\Arule (\w+):/, 1]), error,
-                                        code: "lint_error",
-                                        data: { "code" => "lint_error" })
+            Diagnostics.lint(document, compiler, warnings: false).each do |finding|
+              line = finding.line ? finding.line - 1 : 0
+              character = finding.column ? finding.column - 1 : 0
+              diagnostics << diagnostic(line, finding.message,
+                                        character: character, code: finding.code,
+                                        end_character: line_end(source, line, character))
             end
             compiler.test_failures.each do |failure|
-              diagnostics << diagnostic(0, failure, code: "test_failure",
-                                                    data: { "code" => "test_failure" })
+              line = test_failure_line(source, failure)
+              code = failure.is_a?(TestFailure) ? failure.code : "test_failure"
+              diagnostics << diagnostic(line, failure.to_s, code: code,
+                                                            end_character: line_end(source, line, 0))
             end
           rescue ParseError, PARG::Error => e
             diagnostics << diagnostic(0, e.message, code: "compile_error",
-                                                    data: { "code" => "compile_error" })
+                                                    end_character: line_end(source, 0, 0))
           end
         end
         notify("textDocument/publishDiagnostics",
                "uri" => uri, "diagnostics" => diagnostics)
+      end
+
+      # The line of a failing in-file test: the assertion line when the
+      # input literal is present, else the test block head.
+      def test_failure_line(source, failure)
+        return 0 unless failure.is_a?(TestFailure)
+
+        lines = source.to_s.lines
+        literal = JSON.generate(failure.input.to_s)
+        index = lines.index do |line|
+          line.include?(failure.kind.to_s) && line.include?(literal)
+        end
+        return index if index
+
+        lines.index { |line| line.match?(/^\s*test\b/) } || 0
+      end
+
+      def line_end(source, line_index, character)
+        text = source.to_s.lines[line_index].to_s.sub(/\r?\n\z/, "")
+        [text.length, character].max
       end
 
       def use_line(source, document)
@@ -608,11 +670,21 @@ module Parsanol
         source.lines.index { |line| line.match?(/^\s*#{rule_name}\s*=/) } || 0
       end
 
-      def diagnostic(line, message, character: 0, length: 0, code: nil, data: nil)
+      def diagnostic(line, message, character: 0, length: nil, end_character: nil, # rubocop:disable Metrics/ParameterLists -- diagnostic fields
+                     code: nil, data: nil)
+        finish =
+          if end_character
+            [end_character, character].max
+          elsif length
+            character + length
+          else
+            character
+          end
         result = {
           "range" => { "start" => { "line" => line, "character" => character },
-                       "end" => { "line" => line, "character" => character + length } },
+                       "end" => { "line" => line, "character" => finish } },
           "severity" => 1,
+          "code" => code,
           "source" => "parsanol-parg",
           "message" => message,
         }
