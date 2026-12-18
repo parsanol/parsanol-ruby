@@ -594,6 +594,18 @@ import directories and merges it **at compile time**:
 - imported entries, bindings, preprocess steps, tests, and docs merge with the
   same prefix (`name.entry`);
 - imports are recursive; cycles and missing files are compile errors;
+- package-aware imports (parsanol-ruby#649): an import map
+  (`parg-imports.json`/`.yaml` beside the grammar or `--map FILE`) pins a
+  `use` name to a path, optional version constraint over the imported
+  grammar's declared version, and optional source checksum
+  (`sha256` over LF-normalized UTF-8 text). Resolution is deterministic
+  (map entry wins, then map `import_dirs`, then call-site directories);
+  missing, mapped-path-absent, ambiguous, cyclic, and duplicate imports
+  are actionable compile errors naming the import and candidates/cycle
+  path. With a map active the envelope carries an additive `imports`
+  provenance array (name, qualified, path, version, checksum,
+  resolved_from, constraint) sorted by qualified name and covered by
+  checksum/semantics_hash;
 - the artifact bakes the expansion — consumers never resolve imports, and an
   imported grammar's behavior is exactly the merged grammar's behavior under
   C1–C7.

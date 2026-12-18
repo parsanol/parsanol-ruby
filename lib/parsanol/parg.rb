@@ -43,6 +43,7 @@ module Parsanol
     autoload :Preprocess, "parsanol/parg/preprocess"
     autoload :Visitor, "parsanol/parg/visitor"
     autoload :Imports, "parsanol/parg/imports"
+    autoload :ImportMap, "parsanol/parg/import_map"
     autoload :Suite, "parsanol/parg/authoring"
     autoload :Schema, "parsanol/parg/authoring"
 

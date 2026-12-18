@@ -19,6 +19,9 @@ module Parsanol
 
       attr_accessor :grammar_name, :version, :edition, :source, :uses, :skip_declaration, :skip_source,
                     :atomic_rules, :skip_capture_key, :brace_rules, :glue_rules
+      # Provenance of package-aware imports (parsanol-ruby#649): one
+      # record per resolved `use` edge when an ImportMap is active.
+      attr_accessor :import_provenance
       # R2 declared resync: rule name -> skip pattern (the span matched
       # at a recovery point is consumed as annotated error text).
       attr_reader :resyncs
@@ -50,6 +53,7 @@ module Parsanol
         @docs = {}
         @tests = []
         @uses = []
+        @import_provenance = []
         @own_entries = nil
         @customs = {}
         @states = {}

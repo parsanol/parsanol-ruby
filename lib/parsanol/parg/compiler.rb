@@ -1515,6 +1515,17 @@ module Parsanol
         envelope["customs"] = @document.customs unless @document.customs.empty?
         envelope["states"] = @document.states unless @document.states.empty?
         envelope["dynamic"] = true if @dynamic
+        # Package-aware import provenance (parsanol-ruby#649): additive and
+        # present only when an ImportMap resolved imports — legacy `use`
+        # artifacts stay byte-identical to the cross-engine parity corpus.
+        # Sorted by qualified name so the envelope is deterministic
+        # regardless of manifest key or traversal order.
+        provenance = @document.import_provenance
+        unless provenance.nil? || provenance.empty?
+          envelope["imports"] = provenance.sort_by do |import|
+            [import["qualified"].to_s, import["name"].to_s, import["path"].to_s]
+          end
+        end
         envelope["semantics_hash"] = Compiler.semantics_hash(envelope)
         envelope["checksum"] = Compiler.checksum(envelope)
         envelope
