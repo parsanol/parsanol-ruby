@@ -19,10 +19,26 @@ module Parsanol
       EPS = :eps
       ANY = :any
 
-      Result = Struct.new(:atoms, :warnings, :envelope)
+      # The envelope schema version (parsanol-rs#1007): an explicit
+      # contract marker beside shape/edition/binding_version. Loaders
+      # accept pre-field (legacy) artifacts and reject unknown majors;
+      # the parsed major must match what this runtime implements.
+      SCHEMA_VERSION = "1.0.0"
 
-      def self.compile(document, tables_dir: nil)
-        new(document, tables_dir).compile
+      # The lint sidecar's envelope kind (semalume/grammars#35): the
+      # compile-time lint payload moved out of the runtime artifact.
+      LINT_META_KIND = "parg.lint-meta"
+
+      # `lint:` compile modes: :inline keeps the lint payload in the
+      # envelope (default, backward compatible); :omit drops the "lint"
+      # key so the artifact ships runtime data only (the payload still
+      # lands on Result#lint_meta for a sidecar).
+      LINT_MODES = %i[inline omit].freeze
+
+      Result = Struct.new(:atoms, :warnings, :envelope, :lint_meta)
+
+      def self.compile(document, tables_dir: nil, lint: :inline)
+        new(document, tables_dir, lint: lint).compile
       end
 
       # Canonical checksum over an envelope (everything except the
@@ -62,11 +78,26 @@ module Parsanol
       # unchanged. Mirrors the cross-engine parity view.
       SEMANTICS_EXCLUDED = %w[checksum byte_checksum compiler_version
                               unicode_tables semantics_hash validated
-                              model_bindings].freeze
+                              model_bindings schema_version].freeze
 
       def self.semantics_hash(envelope)
         payload = envelope.except(*SEMANTICS_EXCLUDED)
         "sha256:#{Digest::SHA256.hexdigest(JSON.generate(canonicalize(payload)))}"
+      end
+
+      # The sealed sidecar text for a compile whose lint payload was
+      # kept out of the envelope (lint: :omit, semalume/grammars#35):
+      # deterministic sorted-key JSON plus a trailing newline.
+      # artifact_checksum binds the sidecar to the exact envelope it
+      # describes.
+      def self.lint_meta_json(envelope, lint_meta)
+        payload = {
+          "kind" => LINT_META_KIND,
+          "schema_version" => SCHEMA_VERSION,
+          "artifact_checksum" => envelope["checksum"],
+          "lint" => lint_meta,
+        }
+        "#{JSON.generate(canonicalize(payload))}\n"
       end
 
       def self.canonicalize(obj)
@@ -81,13 +112,18 @@ module Parsanol
       # resync walks the rule graph to find the spine body).
       attr_reader :document
 
-      def initialize(document, tables_dir, bindings: nil)
+      def initialize(document, tables_dir, bindings: nil, lint: :inline)
+        unless LINT_MODES.include?(lint)
+          raise ArgumentError, "lint must be one of #{LINT_MODES.inspect} (got #{lint.inspect})"
+        end
+
         @document = document
         @tables_dir = tables_dir
         # Envelope v2 (parsanol-rs#143): grammar-to-model bindings bake
         # into the checksummed envelope so every tier consumes one
         # declaration. Data pass-through in phase 1.
         @bindings = bindings
+        @lint = lint
         @atom_cache = {}
         @first_cache = {}.compare_by_identity
         @ref_stack = []
@@ -166,7 +202,13 @@ module Parsanol
         }
         envelope["checksum"] = Compiler.checksum(envelope)
 
-        Result.new(@atom_cache, @warnings, envelope)
+        Result.new(@atom_cache, @warnings, envelope, lint_meta)
+      end
+
+      # The envelope-carried lint payload, kept on the Result in both
+      # modes so a `lint: :omit` compile can seal it as a sidecar.
+      def lint_meta
+        @lint_meta ||= { "order_warnings" => @envelope_warnings.to_a.uniq }
       end
 
       # Bake-time self-test (parsanol-ruby#223): replay the grammar's
@@ -1415,11 +1457,11 @@ module Parsanol
           "version" => @document.version,
           "grammar" => @document.grammar_name,
           "shape" => "parsanol-tree/v2",
+          "schema_version" => SCHEMA_VERSION,
           "binding_version" => binding_version,
           "entries" => entries,
           "preprocess" => @document.preprocess,
           "tables" => table_manifest,
-          "lint" => { "order_warnings" => @envelope_warnings.uniq },
           "default_entry" => begin
             resolve_default_entry
           rescue StandardError
@@ -1458,6 +1500,10 @@ module Parsanol
         # consumers read the tree-shape contract before parsing. The
         # numeric form is canonical: 2 = fully named trees + explicit
         # spans, the only edition.
+        # semalume/grammars#35: the lint payload is compile-time only;
+        # :omit keeps it off the runtime artifact (the caller seals it
+        # into <id>.parg.meta.json from Result#lint_meta).
+        envelope["lint"] = lint_meta if @lint == :inline
         envelope["edition"] = 2
         if @document.skip_declaration
           # parsanol-ruby#134: declared trivia rule. Injection is baked
