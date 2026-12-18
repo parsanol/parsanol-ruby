@@ -1342,6 +1342,25 @@ every alternative and reports:
   `customs`). See *Extension boundary: portable vs host-only*.
 - `source` embeds the PARG text: an artifact is self-contained, and a Ruby
   runtime can recompile atoms without the original file.
+- **Compile-time metadata.** Four top-level members — `lint`, `source`,
+  `docs`, `tests` — are build-time material, never read while parsing.
+  `parg compile FILE -o OUT --strip-metadata` omits all four from the
+  runtime artifact and writes them to the sidecar `OUT.meta.json`
+  (`OUT.sub(/\.json\z/, ".meta.json")`): `kind`, `schema_version`,
+  `artifact_checksum` (the stripped artifact's canonical `checksum`), plus
+  `lint`, `source`, `docs`, `tests`. The checksum is re-derived over the
+  stripped payload and the file is re-sealed with `Compiler.seal_json`;
+  `semantics_hash` and `source_hash` stay verbatim (stripping is a
+  representation change, not a grammar change, matching parsanol-rs's
+  `strip_metadata_json` / `strip_metadata_with_lint_sidecar`). The sidecar
+  keeps `kind: "parg.lint-meta"` for backward compatibility with
+  `--lint-sidecar`, which omits only `lint` and writes the lint-only
+  sidecar (`artifact_checksum`, `kind`, `lint`, `schema_version`); the
+  Rust strip emits that lint-only form, a valid subset of the richer
+  Ruby sidecar. Loading a stripped artifact works on the native /
+  stored-grammar lane; `run_tests` and the pure-Ruby source-rebuild lane
+  raise a clear error naming the missing metadata. Default compilation is
+  unchanged (all four fields inline, no sidecar).
 - `checksum` = sha256 over the canonicalized envelope (sorted keys,
   checksum excluded). `Artifact.load` verifies it and **fails loudly on
   mismatch** — never silently falls back.

@@ -19,6 +19,7 @@ module Parsanol
 
         commands:
           compile <file.parg> [-o out.json] [--bindings TARGET|all] [--lint-sidecar] [--host]
+                                            [--strip-metadata]
                                             compile to an artifact envelope;
                                             portable by default (host-only
                                             custom atoms are rejected with a
@@ -35,7 +36,13 @@ module Parsanol
                                             --lint-sidecar keeps the
                                             compile-time lint payload out of
                                             the artifact and writes it to
-                                            OUT.meta.json (grammars#35)
+                                            OUT.meta.json (grammars#35);
+                                            --strip-metadata omits all
+                                            compile-time metadata (lint,
+                                            source, docs, tests) from the
+                                            runtime artifact and writes it
+                                            (plus lint) to OUT.meta.json
+                                            (parsanol-ruby#640)
           bindings <artifact.json>          dump the embedded rule -> model
                                             binding table as JSON (coradoc#307)
           test    <file.parg|artifact.json> [--suite DIR] [--json]
@@ -119,6 +126,7 @@ module Parsanol
         @lint_sidecar = !!@argv.delete("--lint-sidecar")
         @host = !!@argv.delete("--host")
         @portable_flag = !!@argv.delete("--portable")
+        @strip_metadata = !!@argv.delete("--strip-metadata")
         command = @argv.shift
         case command
         when "compile" then compile
@@ -347,7 +355,8 @@ module Parsanol
         # portable by default; --host is the escape hatch for a
         # host-runtime grammar (artifact marked host_only).
         result = compile_source(source, lint: @lint_sidecar ? :omit : :inline,
-                                        portable: !@host)
+                                        portable: !@host,
+                                        metadata: @strip_metadata ? :strip : :inline)
         envelope = result.envelope
         if (sidecar = flag_value("--model-bindings"))
           envelope = ModelBindings.embed(envelope, ModelBindings.load(sidecar))
@@ -358,7 +367,17 @@ module Parsanol
         File.write(out, Compiler.seal_json(envelope), encoding: Encoding::UTF_8)
         warnings = result.lint_meta["order_warnings"].size
         puts "#{out}  #{envelope['checksum']}  warnings=#{warnings}"
-        if @lint_sidecar
+        if @strip_metadata
+          # parsanol-ruby#640: every compile-time metadata field beside
+          # the runtime artifact, bound to it by artifact_checksum. The
+          # --lint-sidecar flag (or both together) yields the richer
+          # sidecar; a lone --lint-sidecar keeps the lint-only form.
+          meta_path = lint_meta_path(out)
+          File.write(meta_path,
+                     Compiler.metadata_sidecar_json(envelope, result.metadata),
+                     encoding: Encoding::UTF_8)
+          puts "#{meta_path}  #{envelope['checksum']}  warnings=#{warnings}"
+        elsif @lint_sidecar
           # semalume/grammars#35: compile-time lint payload beside the
           # runtime artifact, bound to it by artifact_checksum.
           meta_path = lint_meta_path(out)
@@ -721,13 +740,14 @@ module Parsanol
       # Local commands (test/parse/doc/export) compile host-capable so a
       # Ruby-host grammar with `custom` atoms still runs; only the
       # artifact bake (`compile`) defaults to portable (parsanol-ruby#647).
-      def compile_source(file, lint: :inline, portable: false)
+      def compile_source(file, lint: :inline, portable: false, metadata: :inline)
         tables = @tables_dir || default_tables_dir(file)
         document = Parsanol::PARG::Parser.new(PARG.read_utf8(file)).parse
         Parsanol::PARG::Imports.merge!(document, [File.dirname(file)],
                                        map: import_map_for(file))
         Parsanol::PARG::Compiler.compile(document, tables_dir: tables,
-                                                   lint: lint, portable: portable)
+                                                   lint: lint, portable: portable,
+                                                   metadata: metadata)
       end
 
       # The lint sidecar beside an artifact: OUT.sub(/\.json\z/, ".meta.json")
