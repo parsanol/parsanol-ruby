@@ -151,7 +151,7 @@ module Parsanol
       # +raw_text+ is the JSON text the artifact was loaded from (the byte
       # tier's proof); +packed+ carries a packed load's bytes and engine
       # handle (+source+, +handle+).
-      def initialize(envelope, path, tables_dir, imports_dir: nil, raw_text: nil,
+      def initialize(envelope, path, tables_dir, imports_dir: nil, raw_text: nil, # rubocop:disable Metrics/ParameterLists -- artifact-load options
                       packed: nil, import_map: nil)
         unless envelope["shape"] == SUPPORTED_SHAPE
           raise ArtifactError,

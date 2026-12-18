@@ -154,7 +154,7 @@ module Parsanol
               "constraint #{entry.version.inspect} for #{display}"
       end
 
-      def record_provenance(provenance, name, merging, path, used, map, resolved, checksum)
+      def record_provenance(provenance, name, merging, path, used, map, resolved, checksum) # rubocop:disable Metrics/ParameterLists -- import provenance row
         return unless provenance
 
         entry = resolved[:entry]

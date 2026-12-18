@@ -204,7 +204,7 @@ module Parsanol
         tables = @tables_dir || default_tables_dir(source)
         document = Parsanol::PARG::Parser.new(PARG.read_utf8(source)).parse
         Parsanol::PARG::Imports.merge!(document, [File.dirname(source)],
-                                        map: import_map_for(source))
+                                       map: import_map_for(source))
         compiler = Parsanol::PARG::Compiler.new(document, tables)
         document.rules.each_key { |rule| compiler.atom_for(rule) }
 
@@ -510,7 +510,7 @@ module Parsanol
         tables = @tables_dir || default_tables_dir(file)
         document = Parsanol::PARG::Parser.new(PARG.read_utf8(file)).parse
         Parsanol::PARG::Imports.merge!(document, [File.dirname(file)],
-                                        map: import_map_for(file))
+                                       map: import_map_for(file))
         Parsanol::PARG::Compiler.compile(document, tables_dir: tables, lint: lint)
       end
 

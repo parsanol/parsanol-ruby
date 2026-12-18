@@ -28,22 +28,21 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
     PARG
   end
 
-  around do |example|
-    Dir.mktmpdir do |dir|
-      @dir = File.expand_path(dir)
-      example.run
-    end
-  end
+  let(:dir) { File.expand_path(Dir.mktmpdir) }
+  let(:base_path) { write("base/base.parg", base_source) }
+  let(:main_path) { write("main/main.parg", main_source) }
+
+  after { FileUtils.rm_rf(dir) }
 
   def write(path, content)
-    full = File.join(@dir, path)
+    full = File.join(dir, path)
     FileUtils.mkdir_p(File.dirname(full))
     File.write(full, content)
     full
   end
 
   def read(path)
-    File.read(File.join(@dir, path))
+    File.read(File.join(dir, path))
   end
 
   def checksum_of(full_path)
@@ -51,27 +50,27 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
   end
 
   def write_packages
-    @base_path = write("base/base.parg", base_source)
-    @main_path = write("main/main.parg", main_source)
+    base_path
+    main_path
   end
 
   # Write main/parg-imports.json pinning `base` to +base_path+ (relative
   # to the manifest directory).
-  def pin_manifest(base_path: "../base/base.parg", version: ">=1.0.0 <2.0.0",
+  def pin_manifest(rel_path: "../base/base.parg", version: ">=1.0.0 <2.0.0",
                    checksum: nil, extra: {})
-    entry = { "path" => base_path, "checksum" => checksum || checksum_of(@base_path) }
+    entry = { "path" => rel_path, "checksum" => checksum || checksum_of(base_path) }
     entry["version"] = version unless version.nil?
     entry.merge!(extra)
     path = write("main/parg-imports.json", JSON.generate({
-                                                                 "version" => 1,
-                                                                 "imports" => { "base" => entry },
-                                                               }))
+                                                           "version" => 1,
+                                                           "imports" => { "base" => entry },
+                                                         }))
     Parsanol::PARG::ImportMap.load(path)
   end
 
   def merge_main(map)
     document = Parsanol::PARG::Parser.new(read("main/main.parg")).parse
-    Parsanol::PARG::Imports.merge!(document, [File.join(@dir, "main")], map: map)
+    Parsanol::PARG::Imports.merge!(document, [File.join(dir, "main")], map: map)
     document
   end
 
@@ -87,21 +86,21 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
     map = pin_manifest
     document = merge_main(map)
     envelope = Parsanol::PARG::Compiler.compile(
-      document, tables_dir: File.join(@dir, "main")
+      document, tables_dir: File.join(dir, "main")
     ).envelope
 
     expect(envelope["imports"]).to eq([{
-      "name" => "base",
-      "qualified" => "base",
-      "path" => "../base/base.parg",
-      "version" => "1.2.0",
-      "checksum" => checksum_of(@base_path),
-      "resolved_from" => "map",
-      "constraint" => ">=1.0.0 <2.0.0",
-    }])
+                                        "name" => "base",
+                                        "qualified" => "base",
+                                        "path" => "../base/base.parg",
+                                        "version" => "1.2.0",
+                                        "checksum" => checksum_of(base_path),
+                                        "resolved_from" => "map",
+                                        "constraint" => ">=1.0.0 <2.0.0",
+                                      }])
 
     artifact = Parsanol::PARG::Artifact.from_json(
-      JSON.generate(envelope), imports_dir: File.join(@dir, "main")
+      JSON.generate(envelope), imports_dir: File.join(dir, "main")
     )
     bound = artifact.parse("c", "xy", mode: :ruby)
     expect(bound.keys).to contain_exactly(:b, :c)
@@ -128,26 +127,26 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
         entry c: c
       }
     PARG
-    common_path = File.join(@dir, "common/common.parg")
-    base_path = File.join(@dir, "base/base.parg")
+    common_path = File.join(dir, "common/common.parg")
+    base_path = File.join(dir, "base/base.parg")
     map_path = write("main/parg-imports.json", JSON.generate({
-                                                                 "imports" => {
-                                                                   "base" => {
-                                                                     "path" => "../base/base.parg",
-                                                                     "version" => "1.2.0",
-                                                                     "checksum" => checksum_of(base_path),
-                                                                   },
-                                                                   "common" => {
-                                                                     "path" => "../common/common.parg",
-                                                                     "version" => "2.0.0",
-                                                                     "checksum" => checksum_of(common_path),
-                                                                   },
+                                                               "imports" => {
+                                                                 "base" => {
+                                                                   "path" => "../base/base.parg",
+                                                                   "version" => "1.2.0",
+                                                                   "checksum" => checksum_of(base_path),
                                                                  },
-                                                               }))
+                                                                 "common" => {
+                                                                   "path" => "../common/common.parg",
+                                                                   "version" => "2.0.0",
+                                                                   "checksum" => checksum_of(common_path),
+                                                                 },
+                                                               },
+                                                             }))
     map = Parsanol::PARG::ImportMap.load(map_path)
     document = merge_main(map)
     envelope = Parsanol::PARG::Compiler.compile(
-      document, tables_dir: File.join(@dir, "main")
+      document, tables_dir: File.join(dir, "main")
     ).envelope
 
     expect(envelope["imports"].map { |entry| entry["qualified"] }).to eq(%w[base base.common])
@@ -156,7 +155,7 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
     expect(common_record["constraint"]).to eq("2.0.0")
 
     artifact = Parsanol::PARG::Artifact.from_json(
-      JSON.generate(envelope), imports_dir: File.join(@dir, "main")
+      JSON.generate(envelope), imports_dir: File.join(dir, "main")
     )
     bound = artifact.parse("c", "zxy", mode: :ruby)
     expect(bound[:c].to_s).to eq("y")
@@ -165,11 +164,11 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
   it "rejects a checksum mismatch with an actionable message" do
     write_packages
     map = pin_manifest
-    File.write(@base_path, base_source.sub('version "1.2.0"', 'version "1.2.1"'))
+    File.write(base_path, base_source.sub('version "1.2.0"', 'version "1.2.1"'))
 
     error = import_error do
       Parsanol::PARG::Imports.merge!(Parsanol::PARG::Parser.new(read("main/main.parg")).parse,
-                                     [File.join(@dir, "main")], map: map)
+                                     [File.join(dir, "main")], map: map)
     end
     expect(error.message).to include("import `use base` checksum mismatch for ../base/base.parg")
     expect(error.message).to match(/expected sha256:[0-9a-f]{64}, computed sha256:[0-9a-f]{64}/)
@@ -181,7 +180,7 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
 
     error = import_error do
       Parsanol::PARG::Imports.merge!(Parsanol::PARG::Parser.new(read("main/main.parg")).parse,
-                                     [File.join(@dir, "main")], map: map)
+                                     [File.join(dir, "main")], map: map)
     end
     expect(error.message).to include('import `use base` version "1.2.0" does not satisfy')
     expect(error.message).to include('constraint ">=2.0.0"')
@@ -200,10 +199,10 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
 
     error = import_error do
       Parsanol::PARG::Imports.merge!(Parsanol::PARG::Parser.new(read("main/main.parg")).parse,
-                                     [File.join(@dir, "main")])
+                                     [File.join(dir, "main")])
     end
     expect(error.message).to include("import `use absent` not found in")
-    expect(error.message).to include(File.join(@dir, "main"))
+    expect(error.message).to include(File.join(dir, "main"))
   end
 
   it "reports a mapped import whose path is missing" do
@@ -214,12 +213,12 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
           "base" => { "path" => "../base/missing.parg", "checksum" => "0" * 64 },
         },
       },
-      base_dir: File.join(@dir, "main")
+      base_dir: File.join(dir, "main"),
     )
 
     error = import_error do
       Parsanol::PARG::Imports.merge!(Parsanol::PARG::Parser.new(read("main/main.parg")).parse,
-                                     [File.join(@dir, "main")], map: map)
+                                     [File.join(dir, "main")], map: map)
     end
     expect(error.message).to include("import `use base`")
     expect(error.message).to include("../base/missing.parg")
@@ -227,8 +226,8 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
   end
 
   it "reports an ambiguous import naming every candidate" do
-    dir_a = File.join(@dir, "a")
-    dir_b = File.join(@dir, "b")
+    dir_a = File.join(dir, "a")
+    dir_b = File.join(dir, "b")
     write("a/dup.parg", "grammar A version \"1.0\" {\n  x = \"a\"\n}\n")
     write("b/dup.parg", "grammar B version \"1.0\" {\n  x = \"b\"\n}\n")
     document = Parsanol::PARG::Parser.new(<<~PARG).parse
@@ -256,7 +255,7 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
     PARG
 
     error = import_error do
-      Parsanol::PARG::Imports.merge!(document, [File.join(@dir, "main")])
+      Parsanol::PARG::Imports.merge!(document, [File.join(dir, "main")])
     end
     expect(error.message).to include("import cycle: a -> b -> a")
   end
@@ -273,7 +272,7 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
     PARG
 
     error = import_error do
-      Parsanol::PARG::Imports.merge!(document, [File.join(@dir, "main")], map: map)
+      Parsanol::PARG::Imports.merge!(document, [File.join(dir, "main")], map: map)
     end
     expect(error.message).to include("duplicate import `use base`")
     expect(error.message).to include("grammar Main")
@@ -295,9 +294,9 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
     expect(document.version).to eq("1.0.0")
 
     envelope = Parsanol::PARG::Compiler.compile(
-      document, tables_dir: File.join(@dir, "main")
+      document, tables_dir: File.join(dir, "main")
     ).envelope
-    expect(envelope["imports"].first["checksum"]).to eq(checksum_of(@base_path))
+    expect(envelope["imports"].first["checksum"]).to eq(checksum_of(base_path))
     expect(envelope["imports"].first["version"]).to eq("1.2.0")
   end
 
@@ -319,12 +318,12 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
     base_entry = {
       "path" => "../base/base.parg",
       "version" => "1.2.0",
-      "checksum" => checksum_of(@base_path),
+      "checksum" => checksum_of(base_path),
     }
     extra_entry = {
       "path" => "../extra/extra.parg",
       "version" => "^0.5.0",
-      "checksum" => checksum_of(File.join(@dir, "extra/extra.parg")),
+      "checksum" => checksum_of(File.join(dir, "extra/extra.parg")),
     }
 
     envelopes = [
@@ -335,7 +334,7 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
       map = Parsanol::PARG::ImportMap.load(path)
       document = merge_main(map)
       Parsanol::PARG::Compiler.compile(
-        document, tables_dir: File.join(@dir, "main")
+        document, tables_dir: File.join(dir, "main")
       ).envelope
     end
 
@@ -348,7 +347,7 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
     map = pin_manifest
     document = merge_main(map)
     envelope = Parsanol::PARG::Compiler.compile(
-      document, tables_dir: File.join(@dir, "main")
+      document, tables_dir: File.join(dir, "main")
     ).envelope
     artifact_json = write("main/main.artifact.json", JSON.generate(envelope))
 
@@ -360,28 +359,28 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
   it "compiles through the CLI with default discovery and --map" do
     write_packages
     pin_manifest
-    out = File.join(@dir, "main", "out.json")
+    out = File.join(dir, "main", "out.json")
     status = nil
     expect do
-      status = Parsanol::PARG::CLI.new(["compile", @main_path, "-o", out]).run
+      status = Parsanol::PARG::CLI.new(["compile", main_path, "-o", out]).run
     end.to output.to_stdout
     expect(status).to eq(0)
     expect(JSON.parse(File.read(out))["imports"].map { |entry| entry["name"] }).to eq(["base"])
 
     manual_map = write("maps/import-map.json", JSON.generate({
-                                                                 "imports" => {
-                                                                   "base" => {
-                                                                     "path" => "../base/base.parg",
-                                                                     "checksum" => checksum_of(@base_path),
-                                                                   },
+                                                               "imports" => {
+                                                                 "base" => {
+                                                                   "path" => "../base/base.parg",
+                                                                   "checksum" => checksum_of(base_path),
                                                                  },
-                                                               }))
-    FileUtils.rm(File.join(@dir, "main", "parg-imports.json"))
-    out2 = File.join(@dir, "main", "out2.json")
+                                                               },
+                                                             }))
+    FileUtils.rm(File.join(dir, "main", "parg-imports.json"))
+    out2 = File.join(dir, "main", "out2.json")
     status = nil
     expect do
       status = Parsanol::PARG::CLI.new(
-        ["compile", @main_path, "-o", out2, "--map", manual_map]
+        ["compile", main_path, "-o", out2, "--map", manual_map],
       ).run
     end.to output.to_stdout
     expect(status).to eq(0)
@@ -392,16 +391,16 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
     write_packages
     expect do
       Parsanol::PARG::ImportMap.new({ "imports" => { "base" => { "path" => "../base/base.parg",
-                                                                "checksum" => "nope" } } },
-                                    base_dir: File.join(@dir, "main"))
+                                                                 "checksum" => "nope" } } },
+                                    base_dir: File.join(dir, "main"))
     end.to raise_error(Parsanol::PARG::CompileError, /invalid checksum/)
     expect do
       Parsanol::PARG::ImportMap.new({ "imports" => {}, "bogus" => true },
-                                    base_dir: File.join(@dir, "main"))
+                                    base_dir: File.join(dir, "main"))
     end.to raise_error(Parsanol::PARG::CompileError, /unknown key/)
     expect do
       Parsanol::PARG::ImportMap.new({ "version" => 2, "imports" => {} },
-                                    base_dir: File.join(@dir, "main"))
+                                    base_dir: File.join(dir, "main"))
     end.to raise_error(Parsanol::PARG::CompileError, /unsupported version/)
   end
 
@@ -412,21 +411,21 @@ RSpec.describe "package-aware PARG imports (parsanol-ruby#649)" do
         base:
           path: ../base/base.parg
           version: "1.2.0"
-          checksum: "#{checksum_of(@base_path)}"
+          checksum: "#{checksum_of(base_path)}"
     YAML
-    map = Parsanol::PARG::ImportMap.discover(File.join(@dir, "main"))
+    map = Parsanol::PARG::ImportMap.discover(File.join(dir, "main"))
     expect(map).not_to be_nil
     expect(map["base"].path).to eq("../base/base.parg")
     document = merge_main(map)
     envelope = Parsanol::PARG::Compiler.compile(
-      document, tables_dir: File.join(@dir, "main")
+      document, tables_dir: File.join(dir, "main")
     ).envelope
     expect(envelope["imports"].map { |entry| entry["name"] }).to eq(["base"])
   end
 
   describe Parsanol::PARG::ImportMap::VersionConstraint do
     it "evaluates exact, comparative, pessimistic, and caret constraints" do
-      klass = Parsanol::PARG::ImportMap::VersionConstraint
+      klass = described_class
       expect(klass.parse("1.2.0").satisfied_by?("1.2.0")).to be(true)
       expect(klass.parse("1.2.0").satisfied_by?("1.2")).to be(true)
       expect(klass.parse(">=1.0.0 <2.0.0").satisfied_by?("1.9.9")).to be(true)
