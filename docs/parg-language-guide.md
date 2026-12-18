@@ -163,6 +163,24 @@ A capture binds the primary it follows: `dash number as part` captures
 captures the whole repeated run (an `as` inside the body's own parens,
 `*( ( x ) as each )`, names each iteration's `x`).
 
+**Duplicate capture names.** Two explicit `as` captures with the same name
+that would merge into one map in a sequence are a **compile error**: the
+diagnostic names the rule and the line/column of both occurrences —
+`rule root: duplicate capture name "x" in one sequence at line 2, column 26
+(first occurrence at line 2, column 17)`. The same name in different
+alternatives, at different nesting levels, or in different repetition
+iterations is fine. Edition 2's implicit rule-name wrappers are exempt: a
+rule referenced twice (`sep ":" sep`) is ordinary structure whose duplicate
+keys merge right-biased by V1.
+
+**Zero-width marker.** `"" as name` is the only zero-width primitive besides
+lookahead. It consumes nothing and succeeds unconditionally, emitting an
+**empty token** — `{name: ""}` with zero length at the current offset — in
+every engine, never skipped and never an error. Inside a repetition it emits
+one marker per iteration; bindings see the value as the empty string. This
+is deliberately different from an absent optional capture, which yields
+`nil` inside a capture (V2).
+
 ### Rule bodies: the brace form (self-delimiting rules)
 
 A rule body is normally **newline-terminated** — one line, one rule. The
@@ -305,6 +323,42 @@ the number 1 or 2.
 status: shipped (1.3.115) — edition 2 implicit capture, the `edition`
 keyword (the pre-1.3.113 `mode` spelling removed with a named fix), and
 the envelope's declared edition.
+
+### Capture paths (introspection)
+
+`Artifact#capture_paths` exposes the capture schema a grammar produces, so
+consumer tooling can classify captures without parsing input first. It is
+computed from the artifact's embedded grammar (no envelope field — nothing
+changes on the cross-engine wire) and is deterministic across calls,
+recompilations, and engines:
+
+```ruby
+artifact.capture_paths("main")
+# => {
+#   "entry" => "main", "root" => "root",
+#   "captures" => [
+#     { "path" => "comp", "name" => "comp", "kind" => "composite", "repeated" => false },
+#     { "path" => "comp.name", "name" => "name", "kind" => "leaf", "repeated" => false }
+#   ],
+#   "labels" => ["comp", "name"]
+# }
+artifact.capture_paths          # { "main" => schema, ... } for every entry
+```
+
+- `path` is the dot-joined chain of enclosing capture names (`pair.number`,
+  `section.name`), sorted by path for a stable schema.
+- `kind` is `"leaf"` when the capture's value carries no nested capture and
+  `"composite"` when it does.
+- `repeated` mirrors binding-path validation (it is true when the capture
+  sits under a repetition or directly wraps one), so consumers can derive
+  the `capture[].leaf` idiom from the same predicate the binder checks.
+- `labels` is the unique capture-name list, sorted.
+- Edition-2 implicit `Named` wrappers are compiler structure, not
+  grammar-authored captures, and are not listed; `capture_paths` describes
+  the binding layer's vocabulary.
+
+status: in flight (ruby#645) — duplicate-capture diagnostics, the zero-width
+marker's emission contract, and capture-path introspection.
 
 ### Unicode position
 

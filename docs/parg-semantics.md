@@ -127,6 +127,10 @@ A ⊕ H = A ++ [H]
 A₁ ⊕ A₂ = A₁ ++ A₂           arrays concatenate
 ```
 
+Duplicate map keys still merge right-biased in every engine (the merge law
+above), but a grammar that would create a duplicate key from two `as`
+captures in one sequence is rejected at compile time (X7).
+
 An empty sequence flattens to the empty text `""`.
 
 *Pins: `atoms_lexical`, `merge_laws`, `merge_array`.*
@@ -226,10 +230,14 @@ Consumes one code point (T3 with the full range).
 
 The empty literal is only expressible directly under a capture. It consumes
 nothing and succeeds unconditionally; the capture records presence as
-`{name: ""}` (zero-length text). It exists for presence flags; it is the only
-zero-width primitive besides lookahead.
+`{name: ""}` — an **empty zero-width token** at the current position (text
+`""`, zero length, offset = the match position), never skipped and never an
+error. Inside a repetition each iteration emits its own marker; bindings see
+the value as the empty string. An absent optional capture is different: it
+yields `ε` inside a capture (V2), not an empty token. It exists for presence
+flags; it is the only zero-width primitive besides lookahead.
 
-*Pins: gap G2.*
+*Pins: gap G2; `zero_width_marker`; `capture_ergonomics` (ruby#645).*
 
 ### T7 — Unicode character classes `\w` `\d` `\s` (and negations), `%c{…}`
 
@@ -419,7 +427,9 @@ semantics unchanged:
 On success `(x, w, p) ⇓ (p′, v)`, yield `(p′, {name: flatten_named(v)})`.
 On failure, no capture exists. Captures may repeat (e.g. inside a repetition);
 consumers see them in source order (B1). Duplicate names inside one map merge
-by V1 (right-biased).
+by V1 (right-biased); grammar-authored `as` captures that would collide in
+one sequence are rejected at compile time (X7), while edition-2's
+compiler-introduced `Named` wrappers are exempt and merge by V1.
 
 *Pins: all `example` expectations; `atoms_lexical`, `nesting`, `repetition`,
 `short_rep`.*
@@ -774,6 +784,15 @@ behind-window).
 
 See S2: rule-reference shape and non-nullability are compile errors.
 
+### X7 — Duplicate capture names
+
+Two explicit `as` captures with the same name that would merge into one map
+sequence (including through rule references and optional siblings) are a
+compile error; the diagnostic names the rule and the line/column of both
+occurrences. Duplicate names in different alternatives, at different nesting
+levels, or in different repetition iterations are fine. Edition-2's implicit
+rule-name wrappers are exempt (`sep ":" sep` stays legal; V1 merge wins).
+
 ---
 
 ## 12. Engines and artifacts
@@ -934,7 +953,7 @@ Rules without a corpus case are tracked in **parsanol-rs#254**. Summary:
 |---|---|---|
 | — | — | none: G7f (float canonical form, rs#267) and G8b (atomic-vs-skip, `atomic_skip`) are closed; the remaining pins are the not-corpus-expressible X/E classes |
 
-Not corpus-expressible (pinned by compiler/runtime specs): X1–X6 and E2.
+Not corpus-expressible (pinned by compiler/runtime specs): X1–X7 and E2.
 E1 is pinned indirectly — `trivia_capture` forces the Ruby VM's decline path.
 
 ---

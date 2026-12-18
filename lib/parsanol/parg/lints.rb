@@ -1030,6 +1030,120 @@ module Parsanol
 
       register :binding_paths, BindingPaths.new
 
+      # parsanol-ruby#645: an explicit `as` capture name repeated in one
+      # sequence merges right-biased at runtime (and warns "Duplicate
+      # subtrees while merging result"); the grammar is rejected at
+      # compile time instead, naming the rule and both line/column
+      # positions. Edition-2's compiler-introduced Named wrappers are
+      # exempt: a rule referenced twice in one sequence (`sep ":" sep`)
+      # is ordinary structure, not an author-declared capture collision
+      # -- its duplicate keys still merge by V1 (right-biased).
+      class DuplicateCaptures
+        Capture = Struct.new(:name, :offset)
+
+        def errors(document, _compiler)
+          @document = document
+          @source = document.source
+          @memo = {}
+          errors = []
+          document.rules.each do |rule_name, node|
+            check(node, rule_name, [rule_name], errors)
+          end
+          errors
+        end
+
+        def warnings(_document, _compiler) = []
+
+        private
+
+        # Top-level capture keys an expression contributes to its
+        # enclosing map (first occurrence per name), following rule
+        # references. Repetitions contribute no map keys: their maps
+        # are array elements (V3).
+        def top_map(node, stack)
+          return {} if node.nil?
+
+          case node.kind
+          when :cap
+            { node.a.to_s => Capture.new(node.a.to_s, node.c) }
+          when :ref
+            name = node.a
+            return {} unless @document.rules.key?(name)
+            return @memo[name] if @memo.key?(name)
+            return {} if stack.include?(name)
+
+            @memo[name] = top_map(@document.rules[name], stack + [name])
+          when :alt, :seq
+            node.a.each_with_object({}) do |child, out|
+              top_map(child, stack).each { |key, capture| out[key] ||= capture }
+            end
+          when :opt
+            top_map(node.a, stack)
+          when :state_push
+            node.b.is_a?(Node) ? top_map(node.b, stack) : {}
+          else
+            {}
+          end
+        end
+
+        def check(node, rule_name, stack, errors)
+          return if node.nil?
+
+          case node.kind
+          when :seq
+            seen = {}
+            node.a.each do |child|
+              top_map(child, stack).each do |key, capture|
+                if (first = seen[key])
+                  errors << duplicate_message(rule_name, capture, first)
+                else
+                  seen[key] = capture
+                end
+              end
+              check(child, rule_name, stack, errors)
+            end
+          when :alt
+            node.a.each { |child| check(child, rule_name, stack, errors) }
+          when :cap
+            check(node.b, rule_name, stack, errors)
+          when :rep, :opt
+            check(node.a, rule_name, stack, errors)
+          when :state_push
+            check(node.b, rule_name, stack, errors) if node.b.is_a?(Node)
+          end
+        end
+
+        def duplicate_message(rule_name, capture, first)
+          message = "rule #{rule_name}: duplicate capture name " \
+                    "#{capture.name.inspect} in one sequence"
+          duplicate_line, duplicate_column = position(capture.offset)
+          first_line, first_column = position(first.offset)
+          if duplicate_line
+            message += " at line #{duplicate_line}, column #{duplicate_column}"
+            if first_line
+              message += " (first occurrence at line #{first_line}, column #{first_column})"
+            end
+          end
+          "#{message} -- rename one capture (duplicate keys merge right-biased at runtime)"
+        end
+
+        # 1-based line/column for a character offset into the document
+        # source; nil when the offset is unknown (imported rules carry
+        # no position in the merged source).
+        def position(offset)
+          return nil if offset.nil? || @source.nil?
+
+          offset = @source.length if offset > @source.length
+          prefix = @source[0, offset]
+          line = prefix.count("\n") + 1
+          last_newline = prefix.rindex("\n")
+          column = last_newline ? offset - last_newline : offset + 1
+          [line, column]
+        end
+      end
+
+      register :duplicate_captures, DuplicateCaptures.new
+
       # An unbounded repetition whose body can match empty input is an
       # INVALID GRAMMAR: the parse can never terminate, and any VM that
       # tolerates it allocates without bound. Rejected at compile time —

@@ -16,7 +16,7 @@ module Parsanol
     #   [:rep,   child, min, max]         max nil = unbounded
     #   [:opt,   child]                   maybe (0..1)
     #   [:pred,  positive, child]         &x / !x
-    #   [:cap,   name, child]             x as name
+    #   [:cap,   name, child, offset]     x as name (offset = name token)
     #   [:ref,   name]                    rule reference
     #   [:table, table, column, ignore_case]  alternatives expanded from
     #                                     data; ignore_case = match each

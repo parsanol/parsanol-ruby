@@ -1105,7 +1105,7 @@ module Parsanol
         when :rep then Node.new(:rep, substitute_refs(node.a, from, to), node.b, node.c)
         when :opt then Node.new(:opt, substitute_refs(node.a, from, to))
         when :pred then Node.new(:pred, node.a, substitute_refs(node.b, from, to), node.c)
-        when :cap then Node.new(:cap, node.a, substitute_refs(node.b, from, to))
+        when :cap then Node.new(:cap, node.a, substitute_refs(node.b, from, to), node.c)
         when :state_push
           if node.b.is_a?(Node)
             Node.new(:state_push, node.a, substitute_refs(node.b, from, to))
