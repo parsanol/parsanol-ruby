@@ -50,6 +50,12 @@ module Parsanol
         "'#{@str}'"
       end
 
+      # Canonical expected-terminal label (parsanol-ruby#646): the Rust
+      # engine's literal label `'pattern'`.
+      def failure_label
+        "'#{@str}'"
+      end
+
       # Simple atoms don't benefit from caching.
       #
       # @return [Boolean]

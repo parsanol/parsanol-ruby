@@ -125,12 +125,27 @@ module Parsanol
         # diagnostics instead of scraping text.
         warn "#{e.class}: #{e.message}"
         if @json
-          puts JSON.generate({ "error" => { "class" => e.class.name, "message" => e.message } })
+          payload = { "error" => { "class" => e.class.name, "message" => e.message } }
+          diagnostic = error_diagnostic(e)
+          payload["diagnostic"] = diagnostic if diagnostic
+          puts JSON.generate(payload)
         end
         1
       end
 
       private
+
+      # The structured diagnostic hash for a CLI error, when available
+      # (parsanol-ruby#646): ParseFailed carries one; grammar-source
+      # errors do not (their offset lives in the message).
+      def error_diagnostic(error)
+        return nil unless error.respond_to?(:diagnostic)
+
+        diagnostic = error.diagnostic
+        return nil if diagnostic.nil?
+
+        diagnostic.respond_to?(:to_h) ? diagnostic.to_h : diagnostic
+      end
 
       # parsanol-tree/v2 JSON: leaves become {value, line, column, offset,
       # length}; Ruby atom-runtime leaves are Parsanol::Slice (to_s is the
@@ -436,22 +451,37 @@ module Parsanol
         end
         artifact = artifact_for(file)
         entry_name = entry || artifact.entries.first
-        shape =
-          if trace
-            # C5 --trace: the pure-Ruby tier (VM, interpreter fallback)
-            # streams one pc/pos/op line per dispatch step to stderr.
-            # The native tier has no Ruby VM to trace.
-            begin
-              Parsanol::VM.trace_destination = $stderr
-              artifact.parse(entry_name, input, mode: :ruby)
-            ensure
-              Parsanol::VM.trace_destination = nil
+        begin
+          shape =
+            if trace
+              # C5 --trace: the pure-Ruby tier (VM, interpreter fallback)
+              # streams one pc/pos/op line per dispatch step to stderr.
+              # The native tier has no Ruby VM to trace.
+              begin
+                Parsanol::VM.trace_destination = $stderr
+                artifact.parse(entry_name, input, mode: :ruby)
+              ensure
+                Parsanol::VM.trace_destination = nil
+              end
+            else
+              artifact.parse(entry_name, input)
             end
-          else
-            artifact.parse(entry_name, input)
-          end
+        rescue Parsanol::ParseFailed => e
+          raise unless @json
+
+          diagnostic = e.diagnostic ||
+            Parsanol::ParseDiagnostic.from_cause(e.parse_failure_cause, message: e.message)
+          puts JSON.generate({
+                               "ok" => false,
+                               "entry" => entry_name,
+                               "error" => { "class" => e.class.name, "message" => e.message },
+                               "diagnostic" => diagnostic.to_h,
+                             })
+          return 1
+        end
         if @json
           puts JSON.generate({
+                               "ok" => true,
                                "entry" => entry_name,
                                "shape" => json_shape(shape),
                                "bound" => artifact.apply_bindings(entry_name, shape),

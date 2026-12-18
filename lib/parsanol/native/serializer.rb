@@ -15,15 +15,23 @@ module Parsanol
     #   duplicated wire atom splits one memo entry in two and the native
     #   engine can pick a different alternative than the Ruby engine. The
     #   default keeps the established wire layout of strict grammars.
+    # @param include_rule_names [Boolean] emit the optional `rule_names`
+    #   table (`atom id => rule name`) for atoms the PARG compiler
+    #   tagged with a rule name; consumed by native rule_path
+    #   diagnostics (parsanol-ruby#646). Disabled for artifact baking so
+    #   the canonical envelope wire is unchanged.
     # @return [String] JSON representation of the grammar
-    def self.serialize(root, preserve_identity: false)
+    def self.serialize(root, preserve_identity: false, include_rule_names: true)
       # Create fresh instance for each serialization
       # (state is specific to each grammar)
-      new(preserve_identity: preserve_identity).serialize(root)
+      new(preserve_identity: preserve_identity,
+          include_rule_names: include_rule_names).serialize(root)
     end
 
-    def initialize(preserve_identity: false)
+    def initialize(preserve_identity: false, include_rule_names: true)
       @preserve_identity = preserve_identity
+      @include_rule_names = include_rule_names
+      @rule_names = {}
       @atoms = []
       @atom_cache = {} # object_id => atom_id for deduplication
       # Strong retention: cache keys are object_ids; without holding the
@@ -38,7 +46,12 @@ module Parsanol
 
       # Build JSON output directly to avoid intermediate Hash
       # This is faster than creating a Hash and calling to_json
-      %({"atoms":#{@atoms.to_json},"root":#{root_id}})
+      suffix = if @include_rule_names && !@rule_names.empty?
+                 %(,"rule_names":#{@rule_names.to_json})
+               else
+                 ""
+               end
+      %({"atoms":#{@atoms.to_json},"root":#{root_id}#{suffix}})
     end
 
     # Grammar JSON for dynamic-atom callbacks: {"atoms":[...],"root":N}.
@@ -70,6 +83,7 @@ module Parsanol
         @retained_atoms << atom
         @atoms << nil
         @atoms[atom_id] = serialize_body(atom)
+        record_rule_name(atom, atom_id)
         return atom_id
       end
 
@@ -80,8 +94,22 @@ module Parsanol
       @atom_cache[cache_key] = atom_id
       @retained_atoms << atom
       @atoms << serialized
+      record_rule_name(atom, atom_id)
 
       atom_id
+    end
+
+    # Record a PARG compiler rule-name tag (parsanol-ruby#646) against
+    # the atom id it was assigned. Only `diagnostic_rule_name` counts
+    # (an Entity's own `rule_name` is the reference name).
+    def record_rule_name(atom, atom_id)
+      return unless @include_rule_names
+      return if atom.is_a?(Parsanol::Atoms::Entity)
+
+      name = atom.respond_to?(:diagnostic_rule_name) ? atom.diagnostic_rule_name : nil
+      return if name.nil? || name.to_s.empty?
+
+      @rule_names[atom_id] = name.to_s
     end
 
     def serialize_body(atom)
@@ -250,6 +278,12 @@ module Parsanol
 
       # Add a placeholder that will be replaced
       @atoms << nil
+      # An alias rule (`a = b`) has an Entity body atom tagged with the
+      # alias name; record it against the Entity wrapper's atom id.
+      if @include_rule_names && atom.respond_to?(:diagnostic_rule_name) &&
+          atom.diagnostic_rule_name
+        @rule_names[atom_id] = atom.diagnostic_rule_name.to_s
+      end
 
       parslet = begin
         atom.parslet

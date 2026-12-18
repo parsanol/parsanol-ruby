@@ -80,6 +80,12 @@ module Parsanol
         @display
       end
 
+      # Canonical expected-terminal label (parsanol-ruby#646): the Rust
+      # engine's regex label is the pattern string itself.
+      def failure_label
+        @match
+      end
+
       # Simple atoms don't benefit from caching.
       #
       # @return [Boolean]

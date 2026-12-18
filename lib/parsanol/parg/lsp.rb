@@ -542,9 +542,24 @@ module Parsanol
         rescue ParseError => e
           # F11: the parser carries the failure's character offset —
           # map it to a line (and column) instead of dropping the
-          # diagnostic on line 0.
+          # diagnostic on line 0. parsanol-ruby#646: carry the
+          # structured fields (code, expected-token hints, rule_path)
+          # in the LSP `code` and `data` members so editors can render
+          # squiggles and expected-token hints.
           line, character = offset_position(source, e.offset)
-          diagnostics << diagnostic(line, e.message, character: character)
+          code = "grammar_parse_error"
+          diagnostics << diagnostic(
+            line, e.message, character: character, length: 1, code: code,
+            data: {
+              "code" => code,
+              "offset" => e.offset,
+              "line" => line,
+              "column" => character,
+              "expected" => e.expected,
+              "rule_path" => e.rule_path,
+              "severity" => "error",
+            },
+          )
           nil
         end
         if document
@@ -553,20 +568,26 @@ module Parsanol
             map = import_map(uri)
             Imports.merge!(document, dirs, map: map) if document.uses.any?
           rescue PARG::Error, ParseError => e
-            diagnostics << diagnostic(use_line(source, document), e.message)
+            diagnostics << diagnostic(use_line(source, document), e.message,
+                                      code: "import_error",
+                                      data: { "code" => "import_error" })
           end
           begin
             tables_dir = ENV.fetch("PG_TABLES_DIR", nil) || dirs.first
             compiler = Compiler.new(document, tables_dir)
             document.rules.each_key { |rule| compiler.atom_for(rule) }
             Lints.errors(document, compiler).each do |error|
-              diagnostics << diagnostic(rule_line(source, error[/\Arule (\w+):/, 1]), error)
+              diagnostics << diagnostic(rule_line(source, error[/\Arule (\w+):/, 1]), error,
+                                        code: "lint_error",
+                                        data: { "code" => "lint_error" })
             end
             compiler.test_failures.each do |failure|
-              diagnostics << diagnostic(0, failure)
+              diagnostics << diagnostic(0, failure, code: "test_failure",
+                                        data: { "code" => "test_failure" })
             end
           rescue ParseError, PARG::Error => e
-            diagnostics << diagnostic(0, e.message)
+            diagnostics << diagnostic(0, e.message, code: "compile_error",
+                                      data: { "code" => "compile_error" })
           end
         end
         notify("textDocument/publishDiagnostics",
@@ -587,14 +608,17 @@ module Parsanol
         source.lines.index { |line| line.match?(/^\s*#{rule_name}\s*=/) } || 0
       end
 
-      def diagnostic(line, message, character: 0)
-        {
+      def diagnostic(line, message, character: 0, length: 0, code: nil, data: nil)
+        result = {
           "range" => { "start" => { "line" => line, "character" => character },
-                       "end" => { "line" => line, "character" => character } },
+                       "end" => { "line" => line, "character" => character + length } },
           "severity" => 1,
           "source" => "parsanol-parg",
           "message" => message,
         }
+        result["code"] = code if code
+        result["data"] = data if data
+        result
       end
 
       # F11: map a character offset onto the LSP's zero-based
