@@ -28,6 +28,11 @@ module Parsanol
       attr_reader :rules, :bindings, :preprocess, :entries, :docs, :tests, :render, :derive,
                   :declaration_order,
                   :customs, :states
+      # Inline tables declared in `tables { ... }` sections: table name ->
+      # array of string-keyed row hashes (the same row shape external
+      # tables normalize to). The compiler prefers these over files on
+      # disk and embeds their rows in the artifact manifest.
+      attr_reader :tables
       # Entries authored in this file (pre-import); nil-entry tests resolve
       # against these first.
       attr_accessor :own_entries
@@ -57,6 +62,7 @@ module Parsanol
         @own_entries = nil
         @customs = {}
         @states = {}
+        @tables = {}
         # Rules declared `atomic <name> = ...`: skip-trivia injection is
         # suppressed inside their bodies (token-shaped rules match
         # contiguously).

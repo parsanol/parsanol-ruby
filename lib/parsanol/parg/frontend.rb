@@ -16,6 +16,7 @@ module Parsanol
       PREPROCESS_SECTION = /\Apreprocess\s+(\w+)\s*\{/
       DERIVE_LINE = /\Aderive\s+(\w+)\s+"((?:[^"\\]|\\.)*)"/
       TEST_SECTION = /\Atest\s*\{/
+      TABLES_SECTION = /\Atables\s*\{/
       RULE_LINE = /\A([a-z_][a-z0-9_]*)\s*=\s*/
       ENTRY_LINE = /\Aentry\s+(\w+)\s*:\s*(\w+)/
       USE_LINE = /\Ause\s+(\w+)/
@@ -100,6 +101,9 @@ module Parsanol
           preprocess_texts.last << "}\n"
           close_section(document, section, state[:section_name],
                         state[:section_lines])
+        when "tables"
+          merge_tables(document,
+                       "#{state[:section_opener]}\n#{state[:section_lines].join}}\n")
         else
           close_section(document, section, state[:section_name],
                         state[:section_lines])
@@ -148,6 +152,18 @@ module Parsanol
           state[:section] = "test"
           state[:section_lines] = []
           state[:depth] = 1
+          doc_comments = []
+        when TABLES_SECTION
+          depth = brace_delta(line)
+          if depth.positive?
+            state[:section] = "tables"
+            state[:section_name] = nil
+            state[:section_lines] = []
+            state[:section_opener] = line
+            state[:depth] = depth
+          else
+            merge_tables(document, line)
+          end
           doc_comments = []
         when ENTRY_LINE
           entry_name = Regexp.last_match(1)
@@ -211,6 +227,17 @@ module Parsanol
         document.preprocess.merge!(mini.preprocess)
         document.render.merge!(mini.render)
         document.derive.merge!(mini.derive)
+      end
+
+      def merge_tables(document, text)
+        mini = Parser.new(text).parse
+        mini.tables.each do |name, rows|
+          if document.tables.key?(name)
+            raise ParseError, "duplicate table #{name.inspect}"
+          end
+
+          document.tables[name] = rows
+        end
       end
     end
   end

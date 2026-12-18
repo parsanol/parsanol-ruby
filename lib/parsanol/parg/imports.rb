@@ -193,6 +193,20 @@ module Parsanol
         used.preprocess.each do |name, steps|
           document.preprocess["#{prefix}#{name}"] = steps
         end
+        # Inline table definitions: names are grammar-global (rules refer
+        # to tables by name), so identical shared tables merge cleanly and
+        # conflicting rows are a compile error.
+        used.tables.each do |name, rows|
+          if document.tables.key?(name)
+            unless document.tables[name] == rows
+              raise CompileError,
+                    "imported inline table #{name.inspect} collides with an " \
+                    "existing table of different rows"
+            end
+          else
+            document.tables[name] = rows
+          end
+        end
         used.docs.each do |rule, text|
           document.docs["#{prefix}#{rule}"] = text
         end

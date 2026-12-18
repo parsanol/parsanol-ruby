@@ -566,23 +566,40 @@ checksum, so the canonical float form is load-bearing across engines
 
 ## 9. Data-driven alternatives and tables
 
-### D1 — `alt from_table "T" column "C"`
+### D1 — `alt from_table "T" column "C" [ignore_case]`
 
 Expands at **compile time** into an ordered choice of exact literals, one per
-non-empty distinct value of column `C`, sorted **longest first** (then
-lexicographically). Longest-first is normative: with overlapping values
+value of column `C`, sorted **longest first** (then lexicographically),
+independent of row order. Longest-first is normative: with overlapping values
 (`"A"`, `"AB"`) it is what makes `"AB"` reachable under ordered choice (C2).
 
-*Pins: `preprocess_table` (non-overlapping values); overlap is gap G9.*
+With `ignore_case`, each value expands as a case-insensitive literal with
+`%i"..."` semantics (matches any casing; the capture records the raw input),
+sorted by the original value length exactly as above. Duplicate values in
+column `C` are compile errors; under `ignore_case` the comparison folds case
+(`"CD"` and `"cd"` duplicate). Empty tables, empty rows, rows missing or with
+an empty value in `C`, and exact duplicate rows are compile errors naming
+the table and the 1-based row position. A table expands as one node, so the
+pairwise alternatives order-warning lint does not walk its branches.
 
-### D2 — Table manifest
+*Pins: `preprocess_table` (non-overlapping values), `from_table` specs;
+table overlap covered by `table_overlap`.*
 
-Referenced tables are embedded as rows in the artifact and covered by its
-checksum; consumers resolve `table_lookup` from the artifact, never from the
-filesystem. Hash-shaped tables acquire a `name` column from their key; array
-tables are rows as-is with string keys.
+### D2 — Table manifest and inline tables
 
-*Pins: `preprocess_table` + `stages.yaml`.*
+Tables are declared inline in a `tables { ... }` section (`NAME: { col: value }`
+rows acquire the `name` column; `{ col: value }` rows are array-shaped),
+which takes precedence over external files, or resolved from `NAME.yaml` /
+`NAME.yml` / `NAME.json` under the compile-time `tables_dir`. Referenced
+tables — including tables referenced only by a `table_lookup` preprocess
+step — are embedded as `{ "file": "NAME.yaml", "rows": [...] }` in the
+artifact and covered by its checksum; consumers resolve `table_lookup` from
+the artifact, never from the filesystem. Hash-shaped tables acquire a `name`
+column from their key; array tables are rows as-is with string keys.
+Imported inline tables merge by name; identical rows share, differing rows
+collide at compile time.
+
+*Pins: `preprocess_table` + `stages.yaml`, `from_table` specs.*
 
 ### I1 — `use name` (compile-time composition)
 

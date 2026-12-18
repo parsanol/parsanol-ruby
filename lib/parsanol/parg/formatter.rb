@@ -25,7 +25,7 @@ module Parsanol
     # An unparseable file raises the parser's error — never a partial
     # reformat.
     module Formatter
-      SECTION_KEYWORDS = %w[entry test bindings preprocess derive].freeze
+      SECTION_KEYWORDS = %w[entry test bindings preprocess derive tables].freeze
       STATEMENT_KEYWORDS = (%w[resync] + SECTION_KEYWORDS).freeze
       LAYOUT = %i[newline ws comment doc].freeze
       INLINE_COMMENT = %i[comment doc].freeze
@@ -121,7 +121,7 @@ module Parsanol
         if depth.zero?
           case token.type
           when :doc, :comment then true
-          when :ident then %w[use grammar].include?(token.value)
+          when :ident then %w[use grammar tables].include?(token.value)
           when :punct then token.value == "}"
           else false
           end
@@ -191,7 +191,7 @@ module Parsanol
         case head&.type
         when nil then :comment
         when :ident
-          return head.value.to_sym if %w[grammar use entry test bindings preprocess derive resync].include?(head.value)
+          return head.value.to_sym if %w[grammar use entry test bindings preprocess derive resync tables].include?(head.value)
 
           :rule
         else
