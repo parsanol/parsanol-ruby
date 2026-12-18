@@ -756,11 +756,13 @@ journal's exact rollback point is not normative, but the offset and
 ### E3 — Artifact envelope and compile parity
 
 An artifact is `parsanol-tree/v2`: `entries` (root, portable grammar, bindings),
-`bindings`, `preprocess`, `tables`, `tests`, `skip`, optional `customs`/
-`states`/`dynamic`, `source`, `source_hash` = SHA-256 of the source text,
+`bindings`, `preprocess`, `tables`, `tests`, `skip`, optional `states`/
+`dynamic`, `source`, `source_hash` = SHA-256 of the source text,
 `compiler_version`, `validated` (the bake receipt), and `checksum` over the
 envelope. `source_hash` binds the artifact to the exact `.parg` text
-(comments included).
+(comments included). A host-runtime artifact additionally carries `customs`
+and `"host_only": true`; portable artifacts MUST NOT carry either, and
+portable compilation rejects `custom` atoms before emission (parsanol-ruby#647).
 
 Compile parity compares envelopes produced from the same source **excluding
 `compiler_version`, `checksum`, `byte_checksum`, and `validated`** (those

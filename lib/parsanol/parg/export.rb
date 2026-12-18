@@ -133,7 +133,7 @@ module Parsanol
               when "Named", "Entity" then "( #{lower(atoms, fields['atom'])} )"
               when "Lookahead" then unsupported("lookahead (!x / &x)")
               when "BehindGuard" then unsupported("behind-guard (!<x / &<x)")
-              when "Custom" then unsupported("custom atom")
+              when "Custom", "CustomRef" then unsupported("custom atom")
               when "Constant" then unsupported("constant atom")
               else unsupported("atom #{tag}")
               end

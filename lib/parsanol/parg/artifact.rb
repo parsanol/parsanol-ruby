@@ -233,6 +233,20 @@ module Parsanol
         source_hash == Digest::SHA256.hexdigest(source_text.to_s)
       end
 
+      # The portable extension boundary (parsanol-ruby#647): a host-only
+      # artifact carries a host extension such as a `custom` atom
+      # binding. New host-runtime bakes declare `"host_only": true`
+      # beside `"customs"`; the `customs` check keeps pre-marker
+      # artifacts classified honestly. Portable compiles never emit
+      # either field.
+      def portable?
+        !@envelope["host_only"] && !@envelope["customs"]
+      end
+
+      def host_only?
+        !portable?
+      end
+
       # The declared per-target binding artifact for this parse artifact
       # (parsanol-ruby#432): the entry binding records extracted into
       # their own checksummed artifact, pinned to this grammar by source
@@ -886,7 +900,8 @@ module Parsanol
           Native.available? && Native::Parser.extension_loaded? &&
           @envelope["compiler_version"] == Parsanol::VERSION &&
           @envelope.fetch("tables", {}).empty? &&
-          !@envelope["customs"] && !@envelope["dynamic"] &&
+          !@envelope["customs"] && !@envelope["host_only"] &&
+          !@envelope["dynamic"] &&
           !source_uses_imports?
       end
 

@@ -18,8 +18,14 @@ module Parsanol
         usage: parsanol parg <command> <grammar> [arguments]
 
         commands:
-          compile <file.parg> [-o out.json] [--bindings TARGET|all] [--lint-sidecar]
+          compile <file.parg> [-o out.json] [--bindings TARGET|all] [--lint-sidecar] [--host]
                                             compile to an artifact envelope;
+                                            portable by default (host-only
+                                            custom atoms are rejected with a
+                                            diagnostic); --host compiles a
+                                            host-runtime grammar and marks the
+                                            artifact host_only; --portable
+                                            asserts the default;
                                             --bindings also writes one
                                             checksummed per-target binding
                                             artifact beside it (#432);
@@ -89,6 +95,8 @@ module Parsanol
         @captures = !!@argv.delete("--captures")
         @suggest_upgrades = !!@argv.delete("--suggest-upgrades")
         @lint_sidecar = !!@argv.delete("--lint-sidecar")
+        @host = !!@argv.delete("--host")
+        @portable_flag = !!@argv.delete("--portable")
         command = @argv.shift
         case command
         when "compile" then compile
@@ -235,9 +243,17 @@ module Parsanol
       end
 
       def compile
+        if @host && @portable_flag
+          warn "compile: --host and --portable are mutually exclusive"
+          return 1
+        end
         source = @argv.shift
         out = flag_value("-o") || default_artifact_name(source)
-        result = compile_source(source, lint: @lint_sidecar ? :omit : :inline)
+        # parsanol-ruby#647: the artifact bake is the portable contract —
+        # portable by default; --host is the escape hatch for a
+        # host-runtime grammar (artifact marked host_only).
+        result = compile_source(source, lint: @lint_sidecar ? :omit : :inline,
+                                        portable: !@host)
         envelope = result.envelope
         if (sidecar = flag_value("--model-bindings"))
           envelope = ModelBindings.embed(envelope, ModelBindings.load(sidecar))
@@ -506,12 +522,16 @@ module Parsanol
         end
       end
 
-      def compile_source(file, lint: :inline)
+      # Local commands (test/parse/doc/export) compile host-capable so a
+      # Ruby-host grammar with `custom` atoms still runs; only the
+      # artifact bake (`compile`) defaults to portable (parsanol-ruby#647).
+      def compile_source(file, lint: :inline, portable: false)
         tables = @tables_dir || default_tables_dir(file)
         document = Parsanol::PARG::Parser.new(PARG.read_utf8(file)).parse
         Parsanol::PARG::Imports.merge!(document, [File.dirname(file)],
                                        map: import_map_for(file))
-        Parsanol::PARG::Compiler.compile(document, tables_dir: tables, lint: lint)
+        Parsanol::PARG::Compiler.compile(document, tables_dir: tables,
+                                                   lint: lint, portable: portable)
       end
 
       # The lint sidecar beside an artifact: OUT.sub(/\.json\z/, ".meta.json")

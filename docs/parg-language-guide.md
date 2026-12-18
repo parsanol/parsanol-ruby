@@ -823,6 +823,78 @@ State writes live in the capture store, so a failed branch rolls its stack,
 counter and scalar writes back with its captures. All state atoms are
 cache-unsafe: no enclosing composite that touches state is memoized.
 
+## Extension boundary: portable vs host-only
+
+A PARG artifact is the cross-engine contract: the compiled grammar runs in
+the Ruby atoms interpreter, the Rust native engine, the wasm surface, and the
+Python/TS bindings. That contract is closed — every construct it carries must
+mean the same thing in every engine. `custom` atoms are the one exception:
+they bind a Ruby class that exists only in a Ruby host.
+
+### What is portable
+
+Everything the PARG language produces other than `custom` bindings: literals
+and character classes (`%x..`, `%i"..."`, `[…]`, Unicode categories),
+sequences, ordered choices, repetitions, captures (`as`), lookahead
+(`!`/`&`), behind-guards (`!<`/`&<`), `atomic` rules, skip rules and captured
+trivia, `resync` patterns, all runtime state atoms (`set`/`state`/`switch`,
+`push`/`pop`/`peek`/`shift`, `inc`/`dec`/`count`, `copy`/`eq`), `alt
+from_table` tables, preprocess steps, bindings, in-file tests, and
+`render`/`derive`. State atoms are data-only in the artifact and run in both
+the Ruby interpreter and the Rust engine; artifacts using them carry
+`"dynamic": true` and remain portable.
+
+### What is host-only
+
+- `custom <name> = "<RubyClass>"` — a Ruby atom class resolved with
+  `Object.const_get` at compile time and frozen into the artifact as a
+  `CustomRef` atom plus the `customs` section (`name => "RubyClass"`). Other
+  engines cannot resolve the class: the Rust engine aborts its native pass on
+  a `CustomRef` (the Ruby runtime re-runs the parse with the bound class), and
+  the other runtimes reject the unknown atom tag.
+- A host-runtime artifact is marked `"host_only": true` in its envelope
+  (alongside `"customs"`), so consumers never have to guess whether an
+  artifact is portable. Portable artifacts carry neither field.
+  `Artifact#portable?` / `Artifact#host_only?` read the classification.
+
+### The boundary at compile time
+
+`parsanol parg compile` is portable by default: a grammar with a `custom`
+declaration fails the compile with a `CompileError` naming each custom atom,
+its bound host class, and the portable replacements. `--host` is the
+documented escape hatch for a host-runtime grammar and marks the emitted
+artifact `"host_only": true`; `--portable` asserts the default explicitly
+(the two flags are mutually exclusive).
+
+```ruby
+# portable mode: rejects custom atoms with the boundary diagnostic
+Parsanol::PARG::Compiler.compile(document, tables_dir: dir, portable: true)
+
+# host-runtime compile: customs resolve and run; envelope is marked host_only
+Parsanol::PARG::Compiler.compile(document, tables_dir: dir, portable: false)
+```
+
+`Compiler.compile` defaults to `portable: false` (host-compatible) so existing
+Ruby-host grammars keep compiling; any artifact that carries a custom binding
+is marked `"host_only": true`, never silently portable. Portable grammars
+compile to byte-identical envelopes with or without the flag — no new
+envelope field rides a clean artifact.
+
+`parsanol parg export` (decoder-facing lowering) also rejects a host custom
+atom, naming the construct.
+
+### Migrating a custom atom to portable PARG
+
+| Host custom atom did | Portable replacement |
+|---|---|
+| remember a delimiter/opening token and match the same text later | `state slot: string` with `set slot = ( expr )` / `state slot`, plus `switch slot { … }` and `copy`/`eq` |
+| nested or queued delimiters (heredocs) | `state q: stack` with `push q = ( expr )`, `shift q`, `pop q`, `peek q` |
+| count balanced tokens/braces | `state c: counter` with `inc c`, `dec c`, `count c = 0` |
+| match a set of strings/years/stages from data | `alt from_table "table" column "col"` with `tables` |
+| custom lexical matcher (digit run, identifier, keyword set) | character classes (`%x30-39`, `%p{L}`), `%i"..."` fold literals, core rules (`DIGIT`, `ALPHA`, `HEXDIG`, …), predicates (`!`, `&`), `until` |
+| look behind for a fixed window | behind-guards (`!<"x"`, `&<[… ]`) |
+| arbitrary Ruby callbacks (regex engine, library lookup, computed values) | not expressible portably — keep the grammar host-only (`--host` / `portable: false`, artifact marked `host_only`) with the class in the Ruby host |
+
 ## The lint (order-dependence and shadowing)
 
 ABNF and EBNF readers assume alternatives are interchangeable. Under PEG
@@ -842,13 +914,15 @@ every alternative and reports:
 
 > **Runtime-state boundary.** Artifacts whose envelope carries
 > `"dynamic": true` — grammars using the state atoms (`set`/`state`/`switch`,
-> `push`/`pop`/`peek`/`shift`, `inc`/`dec`/`count`, `copy`/`eq`) or `custom` bindings —
-> evaluate state atomically in both the Ruby interpreter and the Rust native
-> engine (the portable atoms carry the state machines). `custom` bindings are
-> Ruby-tier: the Rust engine aborts loudly when it reaches a `CustomRef`, and
-> the Ruby runtime re-runs the parse with the bound class. Runtimes that do
-> not implement a state atom reject the unknown tag loudly rather than
-> matching it under the wrong rule.
+> `push`/`pop`/`peek`/`shift`, `inc`/`dec`/`count`, `copy`/`eq`) — evaluate
+> state atomically in both the Ruby interpreter and the Rust native engine
+> (the portable atoms carry the state machines); they remain portable.
+> `custom` bindings are host-only: portable compilation rejects them (see
+> *Extension boundary: portable vs host-only*), and a host-runtime artifact
+> carries `"customs"` plus `"host_only": true`. The Rust engine aborts loudly
+> when it reaches a `CustomRef`, and the Ruby runtime re-runs the parse with
+> the bound class. Runtimes that do not implement a state atom reject the
+> unknown tag loudly rather than matching it under the wrong rule.
 
 ```json
 {
@@ -877,6 +951,9 @@ every alternative and reports:
 - `entries[].grammar` is the **portable Grammar JSON** — the exact format
   `parsanol-rs` (`Grammar::from_json`), the wasm surface, and the Ruby
   native extension register. One serialization, four engines.
+- `host_only` — present (`true`) only on host-runtime artifacts carrying a
+  host extension such as `customs`; portable artifacts never carry it (nor
+  `customs`). See *Extension boundary: portable vs host-only*.
 - `source` embeds the PARG text: an artifact is self-contained, and a Ruby
   runtime can recompile atoms without the original file.
 - `checksum` = sha256 over the canonicalized envelope (sorted keys,
