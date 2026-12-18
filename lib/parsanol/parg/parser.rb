@@ -491,7 +491,7 @@ module Parsanol
         when :seq, :alt
           node.a.each { |child| validate_resync_node(child) }
           node
-        when :rep, :opt
+        when :rep, :opt, :lazy_rep, :lazy_opt
           validate_resync_node(node.a)
           node
         when :pred
@@ -581,15 +581,20 @@ module Parsanol
           if peek&.type == :punct && peek.value == "*"
             advance
             max = peek&.type == :num ? advance.value.to_i : nil
-            node = Node.new(:rep, parse_rep_body, min, max)
+            # `*?` / `n*?` / `n*m?`: the `?` after the repetition prefix
+            # marks a lazy (minimal) repetition (parsanol-ruby#641).
+            lazy = accept_punct?("?")
+            node = Node.new(lazy ? :lazy_rep : :rep, parse_rep_body, min, max)
           else
-            node = Node.new(:rep, parse_rep_body, min, min)
+            lazy = accept_punct?("?")
+            node = Node.new(lazy ? :lazy_rep : :rep, parse_rep_body, min, min)
           end
           return capture_postfix(node)
         elsif token.type == :punct && token.value == "*"
           advance
           max = peek&.type == :num ? advance.value.to_i : nil
-          return capture_postfix(Node.new(:rep, parse_rep_body, 0, max))
+          lazy = accept_punct?("?")
+          return capture_postfix(Node.new(lazy ? :lazy_rep : :rep, parse_rep_body, 0, max))
         end
         parse_postfixed
       end
@@ -699,9 +704,12 @@ module Parsanol
           punct(")")
           node
         when "["
+          # `[? x ]` is the lazy optional (parsanol-ruby#641): absent first,
+          # present only when the continuation fails.
+          lazy = accept_punct?("?")
           node = parse_choice
           punct("]")
-          Node.new(:opt, node)
+          Node.new(lazy ? :lazy_opt : :opt, node)
         else
           raise ParseError.new("unexpected #{token.value.inspect} in expression", token&.offset)
         end

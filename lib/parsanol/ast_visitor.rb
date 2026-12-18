@@ -73,6 +73,7 @@ module Parsanol
           parslet.min,
           parslet.max,
           parslet.instance_variable_get(:@tag),
+          lazy: parslet.lazy,
         )
       end
     end

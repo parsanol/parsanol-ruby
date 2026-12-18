@@ -68,6 +68,13 @@ module Parsanol
         count = components.size
         mark = context.captures.checkpoint
 
+        # Lazy repetition (parsanol-ruby#641): a sequence containing a
+        # lazy repetition (directly or through Entity/Named wrappers)
+        # searches minimal-first and expands when the continuation fails.
+        if components.any? { |child| Parsanol::Atoms::Repetition.lazy_spine(child) }
+          return try_lazy_sequence(components, source, context, consume_all)
+        end
+
         # Dispatch based on size for optimization
         outcome =
           case count
@@ -122,6 +129,115 @@ module Parsanol
       end
 
       private
+
+      # Continuation-aware lazy sequence execution (parsanol-ruby#641).
+      # Returns ok([:sequence, *values]) or a failure tuple.
+      def try_lazy_sequence(components, source, context, consume_all)
+        success, values = match_lazy_range(components, 0, source, context, consume_all)
+        if success
+          ok([:sequence, *values])
+        else
+          failure = values.nil? ? [] : [values]
+          context.err(self, source, fail_msg, failure)
+        end
+      end
+
+      # Parse components[idx..]. A lazy repetition element enumerates
+      # k = min, min+1, ... (incremental body matches, reused across
+      # attempts) and accepts the first k whose remainder succeeds.
+      # Returns [true, values] or [false, error_value_or_nil].
+      def match_lazy_range(components, idx, source, context, consume_all)
+        if idx == components.size
+          return [!consume_all || source.chars_left.zero?, []]
+        end
+
+        atom = components[idx]
+        spine = Parsanol::Atoms::Repetition.lazy_spine(atom)
+        return match_lazy_element(components, idx, spine, source, context, consume_all) if spine
+
+        must_consume = consume_all && idx == components.size - 1
+        start = source.bytepos
+        success, value = atom.apply(source, context, must_consume)
+        return [false, value] unless success
+
+        ok_rest, rest = match_lazy_range(components, idx + 1, source, context, consume_all)
+        unless ok_rest
+          source.bytepos = start
+          return [false, rest]
+        end
+
+        [true, [value] + rest]
+      end
+
+      def match_lazy_element(components, idx, spine, source, context, consume_all)
+        rep, names = spine
+        body = rep.parslet
+        start_pos = source.bytepos
+        min = rep.min
+        max = rep.max
+        tag = rep.result_tag
+
+        values = []
+        positions = [start_pos]
+        zero_width_stopped = false
+        body_error = nil
+
+        # Mandatory minimum iterations (failure propagates).
+        while values.size < min
+          prev = source.bytepos
+          success, value = body.apply(source, context, false)
+          unless success
+            source.bytepos = start_pos
+            return [false, value]
+          end
+          values << value
+          new_pos = source.bytepos
+          positions << new_pos
+          if new_pos == prev
+            zero_width_stopped = true
+            break
+          end
+        end
+
+        if values.size < min
+          source.bytepos = start_pos
+          return [false, body_error]
+        end
+
+        k = values.size
+        last_error = nil
+        loop do
+          rep_value = [tag, *values]
+          wrapped = rep_value
+          names.reverse_each { |name| wrapped = { name => flatten(wrapped, true) } }
+
+          source.bytepos = positions[k]
+          ok_rest, rest = match_lazy_range(components, idx + 1, source, context, consume_all)
+          return [true, [wrapped] + rest] if ok_rest
+
+          last_error = rest if rest
+          source.bytepos = positions[k]
+          break if max && k >= max
+          break if zero_width_stopped
+
+          prev = source.bytepos
+          success, value = body.apply(source, context, false)
+          if success
+            values << value
+            new_pos = source.bytepos
+            positions << new_pos
+            k += 1
+            zero_width_stopped = true if new_pos == prev
+          else
+            body_error = value
+            source.bytepos = prev
+            break
+          end
+        end
+
+        source.bytepos = start_pos
+        [false, last_error || body_error]
+      end
 
       # Single element sequence
       def match_single(parser, source, context, consume_all)

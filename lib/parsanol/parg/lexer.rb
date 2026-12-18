@@ -31,7 +31,7 @@ module Parsanol
       | (?<arrow>->)
       | (?<num>\d+)
       | (?<ident>[A-Za-z_][A-Za-z0-9_]*)
-      | (?<punct>[=\/()\[\]{}*!&:,.<>-])
+      | (?<punct>[=\/()\[\]{}*!&:,.<>?-])
       /x
 
       # Named groups are numbered 1..n in TOKEN.names order; looking them

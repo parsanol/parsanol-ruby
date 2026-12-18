@@ -151,6 +151,11 @@ String escapes: `\"`, `\\`, `\n`, `\t`, `\r`.
 | `1*x` | one or more | `Repetition(1, ∞)` |
 | `2*4x` | two to four | `Repetition(2, 4)` |
 | `4x` | exactly four | `Repetition(4, 4)` |
+| `*?x` | lazy zero or more (minimal first) | `LazyRepetition(0, ∞)` |
+| `1*?x` | lazy one or more | `LazyRepetition(1, ∞)` |
+| `2*4?x` | lazy two to four | `LazyRepetition(2, 4)` |
+| `4?x` | lazy exactly four | `LazyRepetition(4, 4)` |
+| `[? x ]` | lazy optional (absent until needed) | `LazyRepetition(0, 1, :maybe)` |
 | `!x` | negative lookahead | `Lookahead(false)` |
 | `&x` | positive lookahead | `Lookahead(true)` |
 | `!<x` | negative behind-guard | `Lookbehind(negative)` |
@@ -914,6 +919,63 @@ rules — verified byte-for-byte against parslet 2.0.0:
 The stable idiom is to **capture every structural rule** (`g = ( go
 1*( gu ) gc ) as grp`) so each iteration yields one hash, and unwrap
 in the consumer — or keep repetition bodies homogeneous.
+
+## Lazy (minimal) repetition
+
+status: partial (parsanol-ruby#641: PARG syntax, portable artifacts, Rust and Ruby engines implemented; release train pending)
+
+PARG's plain repetition is greedy and permitted: it consumes as many
+iterations as it can and never gives one back. Porting a regex lexer
+therefore needs workarounds for `\s*\n`, lazy `.*?\n`, trailing-space
+splits, and prefix retries. The lazy forms add the missing minimal-first
+behaviour:
+
+```
+line   = spaces "\n"      # spaces written as a lazy rule:
+spaces = *? (%x20 / %x09)  # matches the spaces, then the newline
+```
+
+Syntax: append `?` immediately after the repetition prefix (`*?x`,
+`1*?x`, `n*m?x`, `n?x`), or write `[? x ]` for a lazy optional. The
+`?` is part of the prefix — `*?x` is a lazy `*x`, while `* ?` would not
+parse.
+
+### Semantics
+
+- **Standalone** (not a sequence element): a lazy repetition matches
+  exactly `min` iterations and stops. `*?x` alone matches empty;
+  `1*?x` matches exactly one `x`.
+- **Sequence element** (directly, or through a `Named` capture wrapper or
+  an `Entity` rule reference): try `k = min, min+1, …` in order; for
+  each `k`, match exactly `k` body iterations and attempt the rest of
+  the enclosing sequence. The first `k` whose continuation succeeds
+  wins; if every `k` fails, the sequence fails. This is regex lazy
+  quantifier backtracking, scoped to the enclosing sequence.
+- **Bounds**: `max` still caps the expansion; zero-width body matches
+  are counted once and stop further expansion (no hang).
+- **Order with several lazy repetitions** in one sequence: nested
+  backtracking — the first lazy repetition changes slowest, the last
+  fastest.
+- **Limits**: a lazy repetition only expands against the continuation
+  inside the same `Sequence` atom; once that sequence succeeds its
+  result is fixed (PEG commitment), and a lazy repetition under a
+  wrapper other than `Named`/`Entity` matches minimally. Unbounded lazy
+  expansions are a backtracking search: worst-case inputs can be
+  quadratic in the number of iterations tried.
+
+### Regex idioms
+
+| Regex | PARG |
+|---|---|
+| `\s*\n` (lazy whitespace before newline) | `spaces "\n"` with `spaces = *? (%x20 / %x09 / %x0A)` |
+| `.*?\n` | `anything "\n"` with `anything = *? ANY` |
+| `a+?b` / prefix retry | `1*? "a" "b"` |
+| trailing-space split | `*? " " "end"` |
+| optional that prefers absence (`a??`) | `[? "x"] "y"` |
+
+Greedy `*` cannot serve the first two: it consumes the newline and the
+following literal fails. Lazy `*?` stops at the first expansion that
+lets the continuation match.
 
 ## Skip rule (trivia injection)
 

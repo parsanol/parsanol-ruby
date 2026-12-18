@@ -411,7 +411,7 @@ module Parsanol
             return true if n.b.is_a?(Node) && references_atom?(n.b, name)
           when :switch
             return true if n.b.any? { |_matcher, rule| rule == name }
-          when :state_scope, :rep, :opt then return true if references_atom?(n.a, name)
+          when :state_scope, :rep, :opt, :lazy_rep, :lazy_opt then return true if references_atom?(n.a, name)
           end
           false
         end
@@ -502,7 +502,7 @@ module Parsanol
           when :switch
             n.b.each { |pair| out << pair[1] if in_capture }
           when :alt, :seq then n.a.each { |child| walk.call(child, in_capture) }
-          when :state_scope, :rep, :opt then walk.call(n.a, in_capture)
+          when :state_scope, :rep, :opt, :lazy_rep, :lazy_opt then walk.call(n.a, in_capture)
           end
         end
         walk.call(node, false)
@@ -516,7 +516,7 @@ module Parsanol
           when :cap, :pred then walk.call(n.b)
           when :state_push, :set then walk.call(n.b) if n.b.is_a?(Node)
           when :switch then n.b.each { |pair| out << pair[1] }
-          when :state_scope, :rep, :opt then walk.call(n.a)
+          when :state_scope, :rep, :opt, :lazy_rep, :lazy_opt then walk.call(n.a)
           end
         end
         walk.call(node)
@@ -552,7 +552,8 @@ module Parsanol
           kids = atom.respond_to?(:alternatives) ? atom.alternatives : atom.parslets
           atom.class.new(*kids.map { |child| wrap_uncaptured(child) })
         when Atoms::Repetition
-          Atoms::Repetition.new(wrap_uncaptured(atom.parslet), atom.min, atom.max, atom.result_tag)
+          Atoms::Repetition.new(wrap_uncaptured(atom.parslet), atom.min, atom.max,
+                                atom.result_tag, lazy: atom.lazy)
         else
           atom
         end
@@ -751,7 +752,7 @@ module Parsanol
             when :set then walk_refs.call(node.b) if node.b.is_a?(Node)
             when :state_scope then walk_refs.call(node.a)
             when :switch then node.b.each { |pair| names << pair[1] }
-            when :rep, :opt then walk_refs.call(node.a)
+            when :rep, :opt, :lazy_rep, :lazy_opt then walk_refs.call(node.a)
             end
           end
           walk_refs.call(@document.skip_declaration) if @document.skip_declaration
@@ -785,7 +786,7 @@ module Parsanol
               markers[literal] = node.a.to_sym if literal && !literal.strip.empty?
               collect.call(@document.rules[node.a]) if @document.rules.key?(node.a)
             when :alt, :seq then node.a.each { |b| collect.call(b) }
-            when :rep, :opt then collect.call(node.a)
+            when :rep, :opt, :lazy_rep, :lazy_opt then collect.call(node.a)
             when :cap, :pred then collect.call(node.b)
             end
           end
@@ -808,7 +809,7 @@ module Parsanol
           # :cap stores the capture NAME in `a` (a plain String) and the
           # captured node in `b`; :pred stores its flag in `a`. Walking
           # `a` on either crashes — descend through `b`.
-          when :rep, :opt then walk.call(n.a) unless literal
+          when :rep, :opt, :lazy_rep, :lazy_opt then walk.call(n.a) unless literal
           when :cap, :pred then walk.call(n.b) unless literal
           end
         end
@@ -895,7 +896,8 @@ module Parsanol
               child.is_a?(Atoms::Entity) ? [skip_maybe_atom, child] : child
             end
             rebuilt = kids.length == 1 ? kids.first : Atoms::Sequence.new(*kids)
-            Atoms::Repetition.new(rebuilt, atom.min, atom.max, atom.result_tag)
+            Atoms::Repetition.new(rebuilt, atom.min, atom.max, atom.result_tag,
+                                  lazy: atom.lazy)
           else
             atom
           end
@@ -1102,8 +1104,8 @@ module Parsanol
         case node.kind
         when :seq then Node.new(:seq, node.a.map { |child| substitute_refs(child, from, to) })
         when :alt then Node.new(:alt, node.a.map { |child| substitute_refs(child, from, to) })
-        when :rep then Node.new(:rep, substitute_refs(node.a, from, to), node.b, node.c)
-        when :opt then Node.new(:opt, substitute_refs(node.a, from, to))
+        when :rep, :lazy_rep then Node.new(node.kind, substitute_refs(node.a, from, to), node.b, node.c)
+        when :opt, :lazy_opt then Node.new(node.kind, substitute_refs(node.a, from, to))
         when :pred then Node.new(:pred, node.a, substitute_refs(node.b, from, to), node.c)
         when :cap then Node.new(:cap, node.a, substitute_refs(node.b, from, to))
         when :state_push
@@ -1364,6 +1366,10 @@ module Parsanol
           Atoms::Alternative.new(*node.a.map { |child| build_atom(child) })
         when :rep
           Atoms::Repetition.new(build_atom(node.a), node.b, node.c)
+        when :lazy_rep
+          Atoms::Repetition.new(build_atom(node.a), node.b, node.c, lazy: true)
+        when :lazy_opt
+          Atoms::Repetition.new(build_atom(node.a), 0, 1, :maybe, lazy: true)
         when :opt
           # [ … ] is the OPTIONAL form; a bracket whose elements are all
           # character classes reads as an optional SEQUENCE of single
@@ -1858,7 +1864,7 @@ module Parsanol
           end
           refs.uniq
         when :alt then node.a.flat_map { |branch| leftmost_refs(branch, foldable: foldable) }.uniq
-        when :rep, :opt, :state_scope then leftmost_refs(node.a, foldable: foldable)
+        when :rep, :opt, :lazy_rep, :lazy_opt, :state_scope then leftmost_refs(node.a, foldable: foldable)
         when :pred
           foldable ? [] : leftmost_refs(node.b)
         when :cap then leftmost_refs(node.b, foldable: foldable)
@@ -1899,11 +1905,11 @@ module Parsanol
           set
         when :alt
           node.a.inject(Set.new) { |acc, branch| acc + first_set(branch) }
-        when :rep
+        when :rep, :lazy_rep
           set = first_set(node.a).dup
           set << EPS if node.b.zero?
           set
-        when :opt then first_set(node.a) + [EPS]
+        when :opt, :lazy_opt then first_set(node.a) + [EPS]
         when :pred
           # A behind-guard constrains nothing ahead: its first set is
           # ANY for both signs.
@@ -2135,7 +2141,7 @@ module Parsanol
         case node.kind
         when :table then table_rows(node.a)
         when :seq, :alt then node.a.each { |child| collect_tables(child) }
-        when :rep, :opt, :state_scope then collect_tables(node.a)
+        when :rep, :opt, :lazy_rep, :lazy_opt, :state_scope then collect_tables(node.a)
         when :pred, :cap then collect_tables(node.b)
         when :state_push, :set then collect_tables(node.b) if node.b.is_a?(Node)
         end

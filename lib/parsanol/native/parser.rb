@@ -304,7 +304,13 @@ module Parsanol
             end
             output << "]]"
           when Parsanol::Atoms::Repetition
-            output << "[:rep, " << atom.min.inspect << ", " << atom.max.inspect << ", "
+            # The lazy flag (parsanol-ruby#641) is semantic: a greedy and a
+            # lazy repetition of the same bounds must not share a
+            # structure hash (they would share one cached grammar/VM
+            # program and execute the wrong semantics).
+            output << "[:rep, " << atom.min.inspect << ", " << atom.max.inspect
+            output << ", :lazy" if atom.lazy
+            output << ", "
             append_atom_structure(atom.parslet, visited, output) << "]"
           when Parsanol::Atoms::Named
             output << "[:named, " << atom.name.to_s.inspect << ", "

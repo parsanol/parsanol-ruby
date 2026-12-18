@@ -230,7 +230,7 @@ module Parsanol
               atom
             else
               Atoms::Repetition.new(walk(atom.parslet, true), atom.min, atom.max,
-                                    atom.result_tag)
+                                    atom.result_tag, lazy: atom.lazy)
             end
           when Atoms::Named
             Atoms::Named.new(walk(atom.parslet, mode), atom.name)
