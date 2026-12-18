@@ -110,13 +110,14 @@ it like hand-written PARG.
   treats newlines and comments as whitespace inside the braces; a body
   without braces ends at the newline. Mix freely; see
   [Rule bodies](#rule-bodies-the-brace-form-self-delimiting-rules).
-- Sections (`grammar`, `entry`, `bindings`, `preprocess`) are
-  line-oriented throughout.
-- Keywords: `grammar version as alt from_table column bindings preprocess
-  entry table_lookup`. They cannot name or reference rules.
+- Sections (`grammar`, `entry`, `bindings`, `preprocess`, `tables`) are
+  line-oriented throughout; table rows may use explicit braces.
+- Keywords: `grammar version as alt from_table column ignore_case bindings
+  preprocess entry table_lookup`. They cannot name or reference rules.
 - **Case-insensitive matching captures the raw input**: `%i"iso"` matches
   `ISO`, `Iso` and `iso`, and the capture records whichever spelling the
-  input had — pin expectations accordingly.
+  input had — pin expectations accordingly. `alt from_table ... ignore_case`
+  has the same matching semantics for every value in the column.
 
 ### Terminals
 
@@ -350,12 +351,24 @@ classes can match empty, and captures over it yield nil).
 
 ```
 stage_abbr = alt from_table "stages" column "abbr"
+keyword   = alt from_table "keywords" column "keyword" ignore_case
 ```
 
 Expands at compile time into literal alternatives built from the named
-table (see [Tables](#tables)), **sorted longest-first**. This is the
+table (see [Tables](#tables)), **sorted longest-first** — length descending,
+then lexicographic, independent of row order. Longest-first is what makes an
+overlapping shorter value reachable under ordered choice. This is the
 declarative replacement for computed rules: the same Tier-2 data serves the
 grammar, the model's enum payloads, and preprocessing.
+
+`ignore_case` gives each expanded literal `%i"..."` semantics (matches any
+casing, captures the raw input); the same behavior is spelled
+`case_insensitive` or by writing the column as `%i"..."`. Case-insensitive
+duplicates in the column (`"CD"` and `"cd"`) are compile errors. Because a
+table expands as one
+atom node, the order-warning lint does not enumerate its branches pairwise:
+a keyword table keeps order warnings at zero instead of the quadratic
+explosion of a flat `%i"..." / %i"..." / ...` alternation.
 
 ### Sections
 
@@ -556,11 +569,46 @@ docs. ruby#308 is closed complete.
 
 ### Tables
 
-`alt from_table` and `table_lookup` resolve `NAME.yaml` / `NAME.yml` /
-`NAME.json` under the compile-time `tables_dir` (artifact consumers resolve
-against the artifact's directory). A hash table becomes rows keyed by
-`name`; an array table is rows as-is. Tables referenced by the grammar are
-recorded in the artifact's `tables` manifest and shipped with it.
+`alt from_table` and `table_lookup` resolve either an **inline table**
+declared in the source or `NAME.yaml` / `NAME.yml` / `NAME.json` under the
+compile-time `tables_dir` (artifact consumers resolve against the artifact's
+directory). Inline tables take precedence over a file of the same name and
+need no external files:
+
+```
+tables {
+  stages {
+    CD:  { abbr: "CD",  code: "draft20" }
+    DIS: { abbr: "DIS", code: "draft40" }
+  }
+  keywords {
+    { keyword: "ENTITY" }
+    { keyword: "FUNCTION" }
+  }
+}
+```
+
+`tables { ... }` may sit at the top level or inside the grammar block. Each
+table name opens a brace body of rows: `KEY: { column: value, ... }` is the
+hash-table shape (the key becomes the row's `name` column, matching an
+external YAML map), and `{ column: value, ... }` is the array-table shape
+(matching an external YAML list). Values are scalar literals (strings,
+identifiers, numbers); commas between rows/columns are optional.
+
+The compiler validates tables at build time and fails with row-level
+diagnostics naming the table and the 1-based row position:
+
+- an empty table, an empty row, or a row that is not a mapping;
+- a malformed table file or inline syntax (parse errors name table + row);
+- a missing or empty requested column (per row when only some rows lack it);
+- duplicate values in the requested column — compared case-insensitively
+  under `ignore_case`, so `"CD"` / `"cd"` cannot silently collapse;
+- exact duplicate rows.
+
+Tables referenced by the grammar (or by a `table_lookup` preprocess step)
+are embedded as `{ "file" => "NAME.yaml", "rows" => [...] }` in the
+artifact's `tables` manifest and shipped with it; consumers read `rows`
+and never touch the filesystem.
 
 ## Semantics
 
@@ -941,7 +989,9 @@ every alternative and reports:
   },
   "preprocess": { "stage_code": [ { "op": "table_lookup", "table": "stages",
                                     "from": "abbr", "to": "code" } ] },
-  "tables": { "stages": "stages.yaml" },
+  "tables": { "stages": { "file": "stages.yaml", "rows": [
+    { "name": "CD", "abbr": "CD", "code": "draft20" }
+  ] } },
   "lint": { "order_warnings": ["…"] },
   "source": "…the original .parg text…",
   "checksum": "sha256:…"

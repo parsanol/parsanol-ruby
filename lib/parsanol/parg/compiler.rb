@@ -216,6 +216,9 @@ module Parsanol
         validate_portable!
         inject_core_rules!
         expand_left_recursion!
+        # Inline tables are validated even when unreferenced: a malformed
+        # declaration is a build failure, not dormant data.
+        @document.tables.each { |name, rows| validate_table!(name, rows) }
         @document.rules.each_key { |name| atom_for(name) }
         errors = Lints.errors(@document, self)
         raise CompileError, errors.join("\n") unless errors.empty?
@@ -1226,8 +1229,15 @@ module Parsanol
             Atoms::Entity.new(node.a) { atom_for(node.a) }
           end
         when :table
-          values = table_column(node.a, node.b)
-          Atoms::Alternative.new(*values.map { |value| Atoms::Str.new(value) })
+          ignore_case = node.c == true
+          values = table_column(node.a, node.b, ignore_case: ignore_case)
+          Atoms::Alternative.new(*values.map do |value|
+            if ignore_case
+              Atoms::Re.new("(?i:#{Regexp.escape(value)})")
+            else
+              Atoms::Str.new(value)
+            end
+          end)
         else
           raise CompileError, "unknown node kind #{node.kind.inspect}"
         end
@@ -1300,19 +1310,102 @@ module Parsanol
         code.chr
       end
 
-      def table_column(table, column)
+      def table_column(table, column, ignore_case: false)
         rows = table_rows(table)
-        values = rows.filter_map { |row| row[column] }.map(&:to_s).reject(&:empty?)
-        if values.empty?
-          raise CompileError,
-                "table #{table.inspect} has no column #{column.inspect}"
+        column_errors = []
+        rows.each_with_index do |row, index|
+          row_number = index + 1
+          unless row.key?(column)
+            column_errors << "table #{table.inspect} row #{row_number}: " \
+                             "missing column #{column.inspect}"
+            next
+          end
+          value = row[column]
+          next unless value.nil? || value.to_s.empty?
+
+          column_errors << "table #{table.inspect} row #{row_number}: " \
+                           "column #{column.inspect} is empty"
+        end
+        unless column_errors.empty?
+          unless rows.any? { |row| row.key?(column) }
+            columns = rows.flat_map(&:keys).uniq
+            raise CompileError,
+                  "table #{table.inspect} has no column #{column.inspect} " \
+                  "(columns: #{columns.inspect})"
+          end
+          raise CompileError, column_errors.join("\n")
         end
 
-        values.uniq.sort_by { |value| [-value.length, value] }
+        values = rows.map { |row| row[column].to_s }
+        seen = {}
+        duplicate_errors = []
+        values.each_with_index do |value, index|
+          key = ignore_case ? value.downcase : value
+          if seen.key?(key)
+            first = seen[key]
+            hint = if ignore_case && values[first - 1] != value
+                     " (case-insensitive duplicate of #{values[first - 1].inspect})"
+                   else
+                     ""
+                   end
+            duplicate_errors << "table #{table.inspect} row #{index + 1} " \
+                                "duplicates row #{first} in column " \
+                                "#{column.inspect}: #{value.inspect}#{hint}"
+          else
+            seen[key] = index + 1
+          end
+        end
+        raise CompileError, duplicate_errors.join("\n") unless duplicate_errors.empty?
+
+        values.sort_by { |value| [-value.length, value] }
+      end
+
+      # Validate a table's row shape (inline or external): non-empty,
+      # every row a non-empty mapping, and no exact duplicate rows. Row
+      # positions are 1-based and named in every diagnostic.
+      def validate_table!(name, rows)
+        unless rows.is_a?(Array)
+          raise CompileError, "table #{name.inspect} must be an array of rows (got #{rows.class})"
+        end
+        if rows.empty?
+          raise CompileError,
+                "table #{name.inspect} is empty — add rows or remove the " \
+                "table reference"
+        end
+
+        errors = []
+        seen_rows = {}
+        rows.each_with_index do |row, index|
+          row_number = index + 1
+          unless row.is_a?(Hash)
+            raise CompileError,
+                  "table #{name.inspect} row #{row_number}: expected a " \
+                  "mapping, got #{row.class}"
+          end
+          if row.empty?
+            errors << "table #{name.inspect} row #{row_number}: empty row"
+            next
+          end
+          if seen_rows.key?(row)
+            errors << "table #{name.inspect} row #{row_number} duplicates " \
+                      "row #{seen_rows[row]} — remove the duplicate row"
+          else
+            seen_rows[row] = row_number
+          end
+        end
+        raise CompileError, errors.join("\n") unless errors.empty?
+
+        rows
       end
 
       def table_rows(name)
         return @tables[name] if @tables.key?(name)
+
+        if @document.tables.key?(name)
+          rows = @document.tables[name]
+          validate_table!(name, rows)
+          return @tables[name] = rows
+        end
 
         path = %w[.yaml .yml .json]
           .map { |ext| File.join(@tables_dir.to_s, "#{name}#{ext}") }
@@ -1322,21 +1415,52 @@ module Parsanol
                 "table #{name.inspect} not found under #{@tables_dir.inspect}"
         end
 
-        raw = if path.end_with?(".json")
-                JSON.parse(PARG.read_utf8(path))
-              else
-                YAML.safe_load_file(path, aliases: true)
-              end
-        rows = case raw
-               when Hash
-                 raw.map do |key, value|
-                   { "name" => key.to_s }.merge(value.to_h.transform_keys(&:to_s))
-                 end
-               when Array then raw.map { |row| row.to_h.transform_keys(&:to_s) }
-               else
-                 raise CompileError, "table #{name.inspect} must be a map or array"
-               end
+        raw = begin
+          if path.end_with?(".json")
+            JSON.parse(PARG.read_utf8(path))
+          else
+            YAML.safe_load_file(path, aliases: true)
+          end
+        rescue Psych::Exception, JSON::ParserError => e
+          raise CompileError,
+                "table #{name.inspect} is malformed (#{File.basename(path)}): #{e.message}"
+        end
+        rows = normalize_table_rows(name, raw, path)
+        validate_table!(name, rows)
         @tables[name] = rows
+      end
+
+      def normalize_table_rows(name, raw, path)
+        case raw
+        when Hash
+          raw.each_with_index.map do |(key, value), index|
+            row_number = index + 1
+            converted =
+              case value
+              when nil then {}
+              when Hash then value.to_h.transform_keys(&:to_s)
+              else
+                raise CompileError,
+                      "table #{name.inspect} row #{row_number} (#{key.inspect}): " \
+                      "expected a mapping, got #{value.class}"
+              end
+            { "name" => key.to_s }.merge(converted)
+          end
+        when Array
+          raw.each_with_index.map do |row, index|
+            row_number = index + 1
+            unless row.is_a?(Hash)
+              raise CompileError,
+                    "table #{name.inspect} row #{row_number}: expected a " \
+                    "mapping, got #{row.class}"
+            end
+            row.to_h.transform_keys(&:to_s)
+          end
+        else
+          raise CompileError,
+                "table #{name.inspect} must be a map or array " \
+                "(#{File.basename(path)} has #{raw.class})"
+        end
       end
 
       # ---- analysis ------------------------------------------------------
@@ -1459,12 +1583,20 @@ module Parsanol
             end
           end
         when :table
+          ignore_case = node.c == true
           values = begin
-            table_column(node.a, node.b)
+            table_column(node.a, node.b, ignore_case: ignore_case)
           rescue CompileError
             []
           end
-          values.inject(Set.new) { |acc, value| acc + value[0].bytes }
+          values.inject(Set.new) do |acc, value|
+            next acc if value.empty?
+
+            first = value[0]
+            set = Set.new(first.bytes)
+            set += first.upcase.bytes + first.downcase.bytes if ignore_case
+            acc + set
+          end
         else
           Set.new([ANY])
         end
@@ -1617,6 +1749,14 @@ module Parsanol
       # covered by the checksum.
       def table_manifest
         @document.rules.each_value { |node| collect_tables(node) }
+        # Tables referenced only by a preprocess step still ship with the
+        # artifact: every engine resolves table_lookup from these rows.
+        @document.preprocess.each_value do |steps|
+          Array(steps).each do |step|
+            table = step["table"]
+            table_rows(table) if table.is_a?(String) && !table.empty?
+          end
+        end
         @tables.keys.to_h do |name|
           [name, { "file" => "#{name}.yaml", "rows" => table_rows(name) }]
         end

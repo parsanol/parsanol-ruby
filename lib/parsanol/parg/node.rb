@@ -14,7 +14,9 @@ module Parsanol
     #   [:pred,  positive, child]         &x / !x
     #   [:cap,   name, child]             x as name
     #   [:ref,   name]                    rule reference
-    #   [:table, table, column]           alternatives expanded from data
+    #   [:table, table, column, ignore_case]  alternatives expanded from
+    #                                     data; ignore_case = match each
+    #                                     value as a folded `%i`-style literal
     Node = Struct.new(:kind, :a, :b, :c)
   end
 end

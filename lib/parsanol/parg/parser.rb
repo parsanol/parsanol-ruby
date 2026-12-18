@@ -11,7 +11,9 @@ module Parsanol
     #   }
     #
     # Keywords: grammar version as alt from_table column bindings
-    #           preprocess entry table_lookup
+    #           preprocess entry table_lookup ignore_case
+    # Sections: tables { ... } declares inline tables (rows embedded in
+    # the compiled artifact).
     class Parser
       PATH_CONTINUATION = [".", "["].freeze
       CARD_CONTINUATION = [".", "*"].freeze
@@ -27,7 +29,7 @@ module Parsanol
       }.freeze
 
       STATE_KEYWORDS = %w[custom state].freeze
-      KEYWORDS = %w[grammar as alt from_table column bindings render derive
+      KEYWORDS = %w[grammar as alt from_table column ignore_case bindings render derive
                     preprocess entry table_lookup custom state set switch
                     push pop peek shift inc dec count
                     skip until atomic capture].freeze
@@ -57,9 +59,10 @@ module Parsanol
           when "render" then parse_render(document)
           when "derive" then parse_derive(document)
           when "test" then parse_test(document)
+          when "tables" then parse_tables(document)
           else
             raise ParseError,
-                  "expected a section (grammar/entry/bindings/preprocess/test), " \
+                  "expected a section (grammar/entry/bindings/preprocess/test/tables), " \
                   "got #{section.value.inspect} at offset #{section.offset}"
           end
           skip_newlines
@@ -288,6 +291,16 @@ module Parsanol
             when "preprocess" then parse_preprocess(document)
             when "test" then parse_test(document)
             end
+            skip_newlines
+            next
+          end
+          # Inline tables (`tables { ... }`) may sit inside the grammar
+          # block too. Contextual: a rule named `tables` still parses
+          # (`tables = ...`), only `tables {` opens the section.
+          if peek&.type == :ident && peek.value == "tables" &&
+              @tokens[@pos + 1]&.type == :punct && @tokens[@pos + 1]&.value == "{"
+            advance
+            parse_tables(document)
             skip_newlines
             next
           end
@@ -701,8 +714,21 @@ module Parsanol
           ident("from_table")
           table = unquote(expect(:str).value)
           ident("column")
-          column = unquote(expect(:str).value)
-          Node.new(:table, table, column)
+          column_token = peek
+          if %i[istr sstr].include?(column_token&.type)
+            advance
+          elsif column_token&.type == :str
+            column_token = advance
+          else
+            column_token = expect(:str)
+          end
+          column = unquote(column_token.value)
+          ignore_case = column_token.type == :istr
+          if peek&.type == :ident && %w[ignore_case case_insensitive].include?(peek.value)
+            advance
+            ignore_case = true
+          end
+          Node.new(:table, table, column, ignore_case)
         when *KEYWORDS
           raise ParseError,
                 "#{token.value.inspect} is a keyword and cannot be referenced"
@@ -755,6 +781,166 @@ module Parsanol
           byte = spec.to_i(16)
           Node.new(:class, [[byte, byte]])
         end
+      end
+
+      # Inline tables: `tables { NAME { row ... } }`. Rows are either
+      # anonymous maps (`{ col: value, ... }`, the array-table shape) or
+      # named maps (`NAME: { col: value, ... }`, the hash-table shape
+      # where the map key becomes the row's `name` column). Values are
+      # scalar literals (string/identifier/number) — the same data the
+      # external YAML/JSON tables carry. Row and table positions are in
+      # every malformed-table diagnostic.
+      def parse_tables(document)
+        skip_newlines
+        punct("{")
+        skip_newlines
+        until peek&.type == :punct && peek.value == "}"
+          if peek.nil?
+            raise ParseError.new("unterminated tables section", @tokens.last&.offset)
+          end
+
+          name_token = peek
+          name = parse_table_key("table")
+          if document.tables.key?(name)
+            raise ParseError.new("duplicate table #{name.inspect}", name_token&.offset)
+          end
+
+          skip_newlines
+          unless peek&.type == :punct && peek.value == "{"
+            raise ParseError.new(
+              "table #{name.inspect}: expected \"{\" after the table name, " \
+              "got #{describe_token(peek)}",
+              peek&.offset,
+            )
+          end
+
+          advance
+          rows = []
+          skip_newlines
+          until peek&.type == :punct && peek.value == "}"
+            if peek.nil?
+              raise ParseError.new(
+                "table #{name.inspect}: unterminated table body " \
+                "(row #{rows.length + 1})",
+                @tokens.last&.offset,
+              )
+            end
+
+            rows << parse_table_row(name, rows.length + 1)
+            skip_newlines
+            accept_punct?(",")
+            skip_newlines
+          end
+          punct("}")
+          document.tables[name] = rows
+          skip_newlines
+        end
+        punct("}")
+      end
+
+      def parse_table_row(table, row_number)
+        return parse_table_row_map(table, row_number) if peek&.type == :punct && peek.value == "{"
+
+        name_token = peek
+        row_name = parse_table_key("row", table: table, row: row_number)
+        skip_newlines
+        unless peek&.type == :punct && peek.value == ":"
+          raise ParseError.new(
+            "table #{table.inspect} row #{row_number}: expected \":\" after " \
+            "the row name #{row_name.inspect}, got #{describe_token(peek)}",
+            peek&.offset || name_token&.offset,
+          )
+        end
+        advance
+        skip_newlines
+        unless peek&.type == :punct && peek.value == "{"
+          raise ParseError.new(
+            "table #{table.inspect} row #{row_number}: expected \"{\" after " \
+            "#{row_name.inspect}:, got #{describe_token(peek)}",
+            peek&.offset,
+          )
+        end
+        parse_table_row_map(table, row_number, name: row_name)
+      end
+
+      def parse_table_row_map(table, row_number, name: nil)
+        open_token = peek
+        advance
+        row = {}
+        seen = {}
+        skip_newlines
+        until peek&.type == :punct && peek.value == "}"
+          if peek.nil?
+            raise ParseError.new(
+              "table #{table.inspect} row #{row_number}: unterminated row mapping",
+              open_token&.offset,
+            )
+          end
+
+          column_token = peek
+          column = parse_table_key("column", table: table, row: row_number)
+          if seen.key?(column)
+            raise ParseError.new(
+              "table #{table.inspect} row #{row_number}: duplicate column #{column.inspect}",
+              column_token&.offset,
+            )
+          end
+          seen[column] = true
+          skip_newlines
+          unless peek&.type == :punct && peek.value == ":"
+            raise ParseError.new(
+              "table #{table.inspect} row #{row_number}: expected \":\" after " \
+              "column #{column.inspect}, got #{describe_token(peek)}",
+              peek&.offset || column_token&.offset,
+            )
+          end
+          advance
+          skip_newlines
+          row[column] = parse_table_value(table, row_number, column)
+          skip_newlines
+          accept_punct?(",")
+          skip_newlines
+        end
+        punct("}")
+        name ? { "name" => name }.merge(row) : row
+      end
+
+      def parse_table_key(kind, table: nil, row: nil)
+        prefix = table ? "table #{table.inspect} row #{row}: " : ""
+        token = peek
+        case token&.type
+        when :ident
+          advance.value
+        when :str, :istr, :sstr
+          advance
+          unquote(token.value)
+        else
+          raise ParseError.new(
+            "#{prefix}expected #{kind} name, got #{describe_token(token)}",
+            token&.offset,
+          )
+        end
+      end
+
+      def parse_table_value(table, row_number, column)
+        token = peek
+        case token&.type
+        when :str, :istr, :sstr
+          advance
+          unquote(token.value)
+        when :ident, :num
+          advance.value
+        else
+          raise ParseError.new(
+            "table #{table.inspect} row #{row_number}: expected a value for " \
+            "column #{column.inspect}, got #{describe_token(token)}",
+            token&.offset,
+          )
+        end
+      end
+
+      def describe_token(token)
+        token ? "#{token.type}:#{token.value.inspect}" : "EOF"
       end
 
       def parse_entry(document)
