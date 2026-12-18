@@ -8,13 +8,17 @@ module Parsanol
     # Raised when .parg source text cannot be tokenized or parsed.
     # `offset` is the character offset the parser failed at (from the
     # lexer's token stream), when known — the LSP maps it to a
-    # line/character diagnostic position (F11).
+    # line/character diagnostic position (F11). `expected` carries the
+    # token hints known at the raise site (parsanol-ruby#646) so editors
+    # can render expected-token hints.
     class ParseError < Error
-      attr_reader :offset
+      attr_reader :offset, :expected, :rule_path
 
-      def initialize(message = nil, offset = nil)
+      def initialize(message = nil, offset = nil, expected: [], rule_path: [])
         super(message)
         @offset = offset
+        @expected = Array(expected)
+        @rule_path = Array(rule_path)
       end
     end
 

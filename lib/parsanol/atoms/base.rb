@@ -17,6 +17,20 @@ module Parsanol
       # Label used for error messages (optional)
       attr_accessor :label
 
+      # Optional grammar rule name attached by the PARG compiler
+      # (parsanol-ruby#646) to a rule's body atom; GrammarSerializer
+      # emits it as `rule_names` so native diagnostics report rule_path.
+      # Distinct from Entity#rule_name (the reference name).
+      attr_accessor :diagnostic_rule_name
+
+      # Canonical expected-terminal label for structured diagnostics
+      # (parsanol-ruby#646). Literals render as `'pattern'`, regexes as
+      # their pattern — the Rust engine's failure labels. nil when the
+      # atom is composite (its children carry the labels).
+      def failure_label
+        nil
+      end
+
       # Error message for unconsumed input
       UNCONSUMED_INPUT_MSG = "Don't know what to do with "
 
@@ -39,6 +53,12 @@ module Parsanol
         end
 
         context_options = compatibility == :strict ? {} : { compatibility: compatibility }
+        rule_name = options[:rule_name]
+        # Pass the rule_name keyword only when present: subclasses may
+        # override run_with_context with the historical 3-argument
+        # signature.
+        parse_options = context_options
+        parse_options = parse_options.merge(rule_name: rule_name) if rule_name
 
         # Compiled-VM fast path: String input, full-consumption semantics.
         # On failure (or unsupported grammar / budget exhaustion) fall
@@ -72,12 +92,13 @@ module Parsanol
         input = normalize_input(source)
 
         # Initial parse attempt (no error collection)
-        success, value = run_with_context(input, nil, must_consume_all, **context_options)
+        success, value = run_with_context(input, nil, must_consume_all,
+                                          **parse_options)
         return finalize_result(value) if success
 
         # Reparse with error reporting for diagnostics
         report_detailed_error(input, must_consume_all, options[:reporter],
-                              value, **context_options)
+                              value, **parse_options)
       end
 
       # Creates a new parsing context and executes the atom.
@@ -85,12 +106,15 @@ module Parsanol
       # @param input [Parsanol::Source] the source
       # @param reporter [Object, nil] error reporter
       # @param consume_all [Boolean] require complete consumption
+      # @param rule_name [String, nil] outermost rule name for rule_path
       # @return [Array(Boolean, Object)] outcome tuple
-      def run_with_context(input, reporter, consume_all, compatibility: :strict)
+      def run_with_context(input, reporter, consume_all, compatibility: :strict,
+                           rule_name: nil)
         parser_class = detect_parser_class
         context = Parsanol::Atoms::Context.new(reporter,
                                                parser_class: parser_class,
-                                               compatibility: compatibility)
+                                               compatibility: compatibility,
+                                               initial_rule: rule_name)
         apply(input, context, consume_all)
       end
 
@@ -242,8 +266,16 @@ module Parsanol
         excess_pos = input.bytepos
         preview = input.consume(10)
         input.bytepos = saved_pos
-        context.err_at(self, input,
-                       UNCONSUMED_INPUT_MSG + preview.to_s.inspect, excess_pos)
+        result = context.err_at(self, input,
+                                UNCONSUMED_INPUT_MSG + preview.to_s.inspect, excess_pos)
+        cause = result[1]
+        if cause.is_a?(Parsanol::Cause) && cause.position == excess_pos &&
+            Array(cause.expected).empty?
+          # Canonical label parity with the Rust engine's consumption
+          # guard (`end of input`, parsanol-ruby#646).
+          cause.expected = ["end of input"]
+        end
+        result
       end
 
       # Reports detailed error by reparsing with reporter.
@@ -261,12 +293,15 @@ module Parsanol
       # default, so the raised ParseFailed still carries the
       # deepest-failure diagnostics (the interpreter tier crashed with
       # NoMethodError on the reporter's raw return value before).
-      def report_detailed_error(input, consume_all, reporter, _initial_error, compatibility: :strict)
+      def report_detailed_error(input, consume_all, reporter, _initial_error,
+                                compatibility: :strict, rule_name: nil)
         input.bytepos = 0
         error_reporter = reporter ||
           (compatibility == :parslet ? Parsanol::ErrorReporter::Tree.new : Parsanol::ErrorReporter::Deepest.new)
         context_options = compatibility == :strict ? {} : { compatibility: compatibility }
-        success, cause = run_with_context(input, error_reporter, consume_all, **context_options)
+        context_options = context_options.merge(rule_name: rule_name) if rule_name
+        success, cause = run_with_context(input, error_reporter, consume_all,
+                                          **context_options)
 
         # Second parse should also fail
         raise "Invariant violation: parse succeeded during error reporting" if success

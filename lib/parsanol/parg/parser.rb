@@ -58,9 +58,13 @@ module Parsanol
           when "derive" then parse_derive(document)
           when "test" then parse_test(document)
           else
-            raise ParseError,
-                  "expected a section (grammar/entry/bindings/preprocess/test), " \
-                  "got #{section.value.inspect} at offset #{section.offset}"
+            expected = %w[grammar entry bindings preprocess render derive test use]
+            raise ParseError.new(
+              "expected a section (#{expected.join('/')}), " \
+              "got #{section.value.inspect} at offset #{section.offset}",
+              section.offset,
+              expected: expected,
+            )
           end
           skip_newlines
         end
@@ -226,9 +230,11 @@ module Parsanol
         token = advance
         if token.nil? || token.type != type || (value && token.value != value)
           found = token ? "#{token.type}:#{token.value.inspect}" : "EOF"
+          hint = (value ? value.inspect : type).to_s
           raise ParseError.new(
             "expected #{value ? value.inspect : type}, got #{found}",
             token&.offset || @tokens.last&.offset,
+            expected: [hint],
           )
         end
         token
@@ -588,9 +594,14 @@ module Parsanol
         end
       end
 
+      EXPRESSION_EXPECTED = %w[literal character-class group rule-reference].freeze
+
       def parse_primary
         token = advance
-        raise ParseError.new("unexpected end of input", @tokens.last&.offset) if token.nil?
+        if token.nil?
+          raise ParseError.new("unexpected end of input", @tokens.last&.offset,
+                               expected: EXPRESSION_EXPECTED)
+        end
 
         case token.type
         when :str, :sstr then Node.new(:lit, unquote(token.value), false)
@@ -599,7 +610,9 @@ module Parsanol
         when :category then Node.new(:category, token.value[3..-2])
         when :punct then parse_punctuated(token)
         when :ident then parse_ident(token)
-        else raise ParseError.new("unexpected token #{token.type}:#{token.value}", token&.offset)
+        else
+          raise ParseError.new("unexpected token #{token.type}:#{token.value}", token&.offset,
+                               expected: EXPRESSION_EXPECTED)
         end
       end
 

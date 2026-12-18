@@ -613,6 +613,7 @@ module Parsanol
           # not rebuild), then the cache takes the wrapped tree.
           @atom_cache[name] = atom
           atom = apply_modern_captures(atom, name)
+          atom.diagnostic_rule_name = name if atom.respond_to?(:diagnostic_rule_name=)
           @atom_cache[name] = atom
           atom
         end
@@ -1538,7 +1539,10 @@ module Parsanol
       end
 
       def portable_json(rule)
-        Parsanol::Native::Parser.serialize_grammar(atom_for(rule))
+        # Baked envelope wire: no `rule_names` side table, so the
+        # canonical artifact bytes stay unchanged (parsanol-ruby#646).
+        Parsanol::Native::Parser.serialize_grammar(atom_for(rule),
+                                                   include_rule_names: false)
       end
 
       # Grow-with-minor (rs#147 ruling): the envelope declares the

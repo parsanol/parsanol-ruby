@@ -49,7 +49,18 @@ module Parsanol
 
       def try(source, context, consume_all)
         atom = parslet
-        atom.apply(source, context, consume_all)
+        # Rule-path tracking (parsanol-ruby#646): active only while an
+        # error reporter is attached (the diagnostic pass).
+        if context.respond_to?(:tracking_rules?) && context.tracking_rules?
+          context.push_rule(@rule_name)
+          begin
+            atom.apply(source, context, consume_all)
+          ensure
+            context.pop_rule
+          end
+        else
+          atom.apply(source, context, consume_all)
+        end
       end
 
       # Entities don't need caching since the underlying atom is already cached.
