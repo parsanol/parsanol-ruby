@@ -69,7 +69,7 @@ module Parsanol
 
     attr_reader :code, :offset, :line, :column, :expected, :rule_path, :message, :severity
 
-    def initialize(code:, offset:, line:, column:, expected: [], rule_path: [],
+    def initialize(code:, offset:, line:, column:, expected: [], rule_path: [], # rubocop:disable Metrics/ParameterLists -- diagnostic fields
                    message: nil, severity: SEVERITY_ERROR)
       @code = code.to_s
       @offset = offset.to_i
@@ -216,8 +216,8 @@ module Parsanol
       }
     end
 
-    def to_json(*args)
-      JSON.generate(to_h, *args)
+    def to_json(*)
+      JSON.generate(to_h, *)
     end
 
     def [](key)

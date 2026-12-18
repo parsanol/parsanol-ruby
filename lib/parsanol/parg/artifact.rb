@@ -347,7 +347,7 @@ module Parsanol
           # `rule_name` seeds rule_path with the entry root rule
           # (parsanol-ruby#646).
           root_atom(entry_name).parse(input, reporter: ErrorReporter::Deepest.new,
-                                      rule_name: entry(entry_name)["root"])
+                                             rule_name: entry(entry_name)["root"])
         else
           raise ArgumentError, "unknown mode #{mode.inspect} (use :native, :reference or :ruby)"
         end

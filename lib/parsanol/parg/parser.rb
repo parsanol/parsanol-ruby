@@ -76,6 +76,8 @@ module Parsanol
         document
       end
 
+      EXPRESSION_EXPECTED = %w[literal character-class group rule-reference].freeze
+
       private
 
       def skip_newlines
@@ -606,8 +608,6 @@ module Parsanol
           capture_postfix(Node.new(:pred, sign, node, behind ? :behind : nil))
         end
       end
-
-      EXPRESSION_EXPECTED = %w[literal character-class group rule-reference].freeze
 
       def parse_primary
         token = advance

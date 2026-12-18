@@ -321,8 +321,8 @@ module Parsanol
           label = atom.respond_to?(:failure_label) ? atom.failure_label : nil
           cause.expected = [label.to_s] if label
         end
-        if cause.rule_path.nil? || cause.rule_path.empty?
-          cause.rule_path = @rule_stack.dup unless @rule_stack.empty?
+        if (cause.rule_path.nil? || cause.rule_path.empty?) && !@rule_stack.empty?
+          cause.rule_path = @rule_stack.dup
         end
         cause
       end

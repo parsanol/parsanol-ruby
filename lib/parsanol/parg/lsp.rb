@@ -550,15 +550,15 @@ module Parsanol
           code = "grammar_parse_error"
           diagnostics << diagnostic(
             line, e.message, character: character, length: 1, code: code,
-            data: {
-              "code" => code,
-              "offset" => e.offset,
-              "line" => line,
-              "column" => character,
-              "expected" => e.expected,
-              "rule_path" => e.rule_path,
-              "severity" => "error",
-            },
+                             data: {
+                               "code" => code,
+                               "offset" => e.offset,
+                               "line" => line,
+                               "column" => character,
+                               "expected" => e.expected,
+                               "rule_path" => e.rule_path,
+                               "severity" => "error",
+                             }
           )
           nil
         end
@@ -583,11 +583,11 @@ module Parsanol
             end
             compiler.test_failures.each do |failure|
               diagnostics << diagnostic(0, failure, code: "test_failure",
-                                        data: { "code" => "test_failure" })
+                                                    data: { "code" => "test_failure" })
             end
           rescue ParseError, PARG::Error => e
             diagnostics << diagnostic(0, e.message, code: "compile_error",
-                                      data: { "code" => "compile_error" })
+                                                    data: { "code" => "compile_error" })
           end
         end
         notify("textDocument/publishDiagnostics",
