@@ -976,7 +976,7 @@ in the consumer — or keep repetition bodies homogeneous.
 
 ## Lazy (minimal) repetition
 
-status: partial (parsanol-ruby#641: PARG syntax, portable artifacts, Rust and Ruby engines implemented; release train pending)
+status: shipped (1.8.17.1) — PARG syntax, portable artifacts, Rust and Ruby engines
 
 PARG's plain repetition is greedy and permitted: it consumes as many
 iterations as it can and never gives one back. Porting a regex lexer
