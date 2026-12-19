@@ -619,8 +619,10 @@ carries it, so every engine re-plays the same expectations.
 test main {
   accept "AB2020"
   reject "AB20"
+  reject "AB20" { offset: 5, rule: "year" }
   capture "AB2020" { pub: "AB" }
   example "AB2020" { pub: "AB" }
+  bind "AB2020" { pub: "AB" }
 }
 ```
 
@@ -634,6 +636,8 @@ Three assertion phases:
   preprocessed attribute hash, i.e. exactly what `parse` hands the
   consumer. Requires a `bindings` section; without one the compiler
   rejects the test with an authoring error instead of failing obscurely.
+- `bind` — exact bound-map assertion (the whole map must equal the
+  expectation, including absent keys and phantom rows).
 - `shape` — the **whole-tree layer**: the expectation is the canonical
   flattened parse tree itself (text, array, or object). This is the only
   phase that can observe repetition flattening and sequence merge laws,
@@ -649,11 +653,46 @@ Expectations compare through one canonical form (terminals reduce to
 their text, structure recurses), so a test never passes on one engine
 and fails on another over representation differences. `accept` /
 `reject` need no explanation — the input must parse / must not parse.
+
+A `reject` test may carry an expectation block pinning the failure:
+`{ offset: N }` is the deepest failure offset in **bytes**, and
+`{ rule: "name" }` is the innermost rule whose body owns the atom that
+failed. Both may be combined; a rejected input that parsed at all fails
+the test as usual.
+
+Capture expectations may use a **capture path** in place of a plain
+capture name: dots walk named hash keys and `name[]` unwraps an array
+field, with plain segments descending arrays transparently. In
+`capture` tests the path resolves against the raw capture tree
+(`capture "123" { pair.number: "123" }`); in `example` tests it
+resolves against the bound map (`example "AB" { items[].publisher: "AB" }`).
+`bind` compares the whole bound map exactly, so its keys are plain.
+
 Expectation values may be strings, numbers, `true`/`false`, `null`,
 arrays, and nested objects.
 
 Tests in a multi-entry grammar name their entry (`test main { ... }`);
 a single-entry grammar may omit it.
+
+Tooling around the test section:
+
+```
+parsanol parg test grammars/iso.parg --json       # stable report: ok/total/passed/failed, failures with code/offset/rule
+parsanol parg lint grammars/iso.parg --json       # diagnostics: code/severity/rule/line/column/message
+parsanol parg coverage grammars/iso.parg --json   # rule/capture coverage over the test section
+parsanol parg fmt grammars/iso.parg --check       # canonical, idempotent formatter (--stdin --check too)
+```
+
+The seeded differential fuzz harness and the property harness are
+runnable RSpec gates: `spec/parsanol/parg/differential_fuzz_spec.rb`
+(`FUZZ_SEED`, `FUZZ_CASES`, `FUZZ_EXPORT_DIR`; CI runs it daily via
+`.github/workflows/fuzz.yml`) and `spec/parsanol/parg/property_spec.rb`
+(formatter idempotence/semantics preservation and native/Ruby parity
+over generated grammars).
+
+Exit codes are stable: `0` success, `1` command failure (failing
+tests, lint errors, parse errors), `2` usage error, `3` `diff --check`
+below the requested level.
 
 ## Style guide
 

@@ -8,13 +8,14 @@ editor.
 
 | Capability | Method | Behavior |
 |---|---|---|
-| Diagnostics | `textDocument/publishDiagnostics` | parse errors, lint errors, failing in-file tests; `use` imports are merged before compiling |
-| Hover | `textDocument/hover` | the rule's `##` doc comment (works on definitions and references, including `helper.code`) |
+| Diagnostics | `textDocument/publishDiagnostics` | parse errors, lint errors, failing in-file tests; `use` imports are merged before compiling. Every diagnostic carries a stable `code` (`parse_error`, `import_error`, `compile_error`, `lint.*`, `test.*`) and a spanned range; closing a document clears its diagnostics |
+| Hover | `textDocument/hover` | the rule's `##` doc comment (works on definitions and references, including `helper.code`) and PARG keyword docs; works while the document does not parse |
 | Go to definition | `textDocument/definition` | rule definition line; imported rules jump into the imported `.parg`; `use x` jumps to `x.parg` |
 | Find references | `textDocument/references` | identifier tokens outside strings/comments; optional declaration |
-| Completion | `textDocument/completion` | PARG keywords, rule names, imported `alias.rule` names, terminal/operator snippets |
+| Completion | `textDocument/completion` | PARG keywords, rule names, imported `alias.rule` names (also while the document does not parse), terminal/operator snippets |
 | Semantic tokens | `textDocument/semanticTokens/full` | keywords, rule names (declaration modifier), capture names after `as`, strings, `%x` code points, comments |
 | Code action | `textDocument/codeAction` | reorder all-literal alternatives longest-first |
+| Formatting | `textDocument/formatting` | the canonical, idempotent formatter as one full-document edit (none when already canonical) |
 
 Imports resolve from the document's own directory, then from
 `PG_IMPORT_DIR` (path-separator list). Table data resolves from

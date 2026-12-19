@@ -12,6 +12,9 @@ module Parsanol
       # no bindings section needed. `example` = phase 2 (bindings layer):
       # asserts the bound, preprocessed attribute hash.
       TEST_KINDS = %i[accept reject example capture shape bind].freeze
+      # Reject expectation keys (parsanol-ruby#648): failure offset in
+      # bytes and the innermost failing rule.
+      REJECT_EXPECTATION_KEYS = %w[offset rule].freeze
       # Test kinds whose expectations are `{ key: value }` pairs.
       PAIR_KINDS = %w[example capture bind].freeze
 
@@ -106,10 +109,38 @@ module Parsanol
           unless TEST_KINDS.include?(test.kind)
             raise ParseError, "unknown test kind #{test.kind.inspect}"
           end
+
+          validate_reject_expectations!(test) if test.kind == :reject
           next if test.entry.nil? || entries.key?(test.entry)
 
           raise ParseError,
                 "test references unknown entry #{test.entry.inspect}"
+        end
+      end
+
+      # `reject "input" { offset: N, rule: "name" }`: the optional
+      # expectation names the failure offset (byte) and the rule whose
+      # body owns the failing atom (parsanol-ruby#648).
+      def validate_reject_expectations!(test)
+        expect = test.expect
+        return unless expect.is_a?(Hash)
+
+        expect.each do |key, value|
+          name = key.to_s
+          unless REJECT_EXPECTATION_KEYS.include?(name)
+            raise ParseError,
+                  "reject expectation key #{name.inspect} is not supported " \
+                  "(use offset or rule)"
+          end
+          if name == "offset" && !(value.is_a?(Integer) && value >= 0)
+            raise ParseError,
+                  "reject offset must be a non-negative integer, got #{value.inspect}"
+          end
+          if name == "rule" &&
+              !((value.is_a?(String) || value.is_a?(Symbol)) && !value.to_s.empty?)
+            raise ParseError,
+                  "reject rule must be a rule name string, got #{value.inspect}"
+          end
         end
       end
     end
