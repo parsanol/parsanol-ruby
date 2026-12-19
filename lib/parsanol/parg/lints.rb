@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "json"
+
 module Parsanol
   module PARG
     # Registry of compile-time lints (OCP): each lint is a class with
@@ -18,7 +20,330 @@ module Parsanol
         def to_s = message
       end
 
+      # Structured lint finding (parsanol-ruby#639). `to_s` is the
+      # human message the text CLI prints; `to_h` is the stable JSON
+      # record. `fingerprint` is the reviewed-baseline key: it names
+      # the finding class without branch numbers or positions, so a
+      # reviewed suppression survives branch renumbering.
+      class Diagnostic
+        attr_reader :code, :severity, :rule, :branch, :branches, :reason,
+                    :message, :count
+        attr_accessor :line, :column
+
+        # rubocop:disable Metrics/ParameterLists -- one keyword per
+        # diagnostic field is the point: the JSON record mirrors them.
+        def initialize(code:, severity:, message:, rule: nil, branch: nil,
+                       branches: nil, reason: nil, count: nil, line: nil,
+                       column: nil, advisory: false)
+          @code = code
+          @severity = severity
+          @rule = rule&.to_s
+          @branch = branch
+          @branches = branches
+          @reason = reason
+          @message = message
+          @count = count
+          @line = line
+          @column = column
+          @advisory = advisory
+        end
+        # rubocop:enable Metrics/ParameterLists
+
+        def error?
+          severity == :error
+        end
+
+        # Advisory findings never ride the envelope (see Lints::Advisory).
+        def advisory?
+          @advisory
+        end
+
+        def to_s
+          message
+        end
+
+        def fingerprint
+          [code, rule, reason].compact.join("|")
+        end
+
+        def to_h
+          {
+            "code" => code,
+            "severity" => severity.to_s,
+            "rule" => rule,
+            "branch" => branch,
+            "branches" => branches || [],
+            "line" => line,
+            "column" => column,
+            "message" => message,
+            "reason" => reason,
+            "count" => count,
+            "fingerprint" => fingerprint,
+          }
+        end
+      end
+
+      # A reviewed-baseline / annotation suppression set (#639): a
+      # warning is suppressed when its fingerprint is listed in the
+      # baseline file, or when the rule's inline annotation allows its
+      # code (`# parg-lint: allow order-dependence` above the rule).
+      class Suppressions
+        ALIASES = {
+          "order-dependence" => "lint.alternatives.order_dependent",
+          "order_dependent" => "lint.alternatives.order_dependent",
+          "order-dependent" => "lint.alternatives.order_dependent",
+        }.freeze
+
+        def self.expand_code(token)
+          ALIASES.fetch(token, token)
+        end
+
+        def self.load_baseline(path)
+          data = JSON.parse(File.read(path, encoding: "UTF-8"))
+          entries =
+            case data
+            when Array then data
+            when Hash then Array(data["fingerprints"]) + Array(data["suppressions"])
+            else []
+            end
+          entries.filter_map do |entry|
+            case entry
+            when String then entry
+            when Hash then entry["fingerprint"]
+            end
+          end
+        end
+
+        attr_reader :fingerprints, :inline_codes
+
+        def initialize(fingerprints: [], inline_codes: {})
+          @fingerprints = fingerprints.to_a.to_set
+          @inline_codes = inline_codes
+        end
+
+        def suppressed?(diagnostic)
+          return false if diagnostic.severity == :error
+          return true if fingerprints.include?(diagnostic.fingerprint)
+
+          codes = inline_codes[diagnostic.rule.to_s]
+          codes ? codes.include?(diagnostic.code) : false
+        end
+      end
+
       class << self
+        # Rule definitions -> [1-based line, 1-based column]. Works on
+        # source that does not parse (same regex as the LSP hover model).
+        def rule_positions(source)
+          positions = {}
+          source.to_s.lines.each_with_index do |line, index|
+            match = line.match(/\A(\s*)(?:atomic\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=/)
+            next unless match
+
+            positions[match[2]] ||= [index + 1, match.begin(2) + 1]
+          end
+          positions
+        end
+
+        # Inline suppression annotations: a comment block directly above
+        # a rule declaration containing `parg-lint: allow <codes>` maps
+        # that rule to the allowed codes. Returns { rule => Set(codes) }.
+        def inline_suppressions(source)
+          lines = source.to_s.lines
+          result = {}
+          lines.each_with_index do |line, index|
+            match = line.match(/\A(\s*)(?:atomic\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=/)
+            next unless match
+
+            codes = []
+            cursor = index - 1
+            while cursor >= 0 && lines[cursor].lstrip.start_with?("#")
+              directive = lines[cursor].match(/#+\s*parg-lint:\s*allow\s+(.+?)\s*\z/)
+              if directive
+                directive[1].split(/[,\s]+/).each do |token|
+                  next if token.empty?
+
+                  codes << Suppressions.expand_code(token)
+                end
+              end
+              cursor -= 1
+            end
+            next if codes.empty?
+
+            result[match[2]] = (result[match[2]] || Set.new) | codes
+          end
+          result
+        end
+
+        # Structured findings for a document + compiler, in the text
+        # CLI's order: every error across strategies, then warnings,
+        # upgrades, and the dead-capture report. Strategy findings that
+        # are already Diagnostic keep their branch/reason payload.
+        def diagnostics(document, compiler, captures: false,
+                        suggest_upgrades: false, warnings: true,
+                        suppressions: nil)
+          positions = rule_positions(document.source)
+          findings = []
+          strategies.each do |name, strategy|
+            strategy.errors(document, compiler).each do |message|
+              findings << normalize_finding(name, message, :error, positions)
+            end
+          end
+          if warnings
+            strategies.each do |name, strategy|
+              strategy.warnings(document, compiler).each do |warning|
+                finding = warning.is_a?(Diagnostic) ? warning : normalize_finding(name, warning, :warning, positions)
+                fill_position(finding, positions)
+                next if suppressions&.suppressed?(finding)
+
+                findings << finding
+              end
+            end
+          end
+          if suggest_upgrades
+            CoreRuleDuplicates.new.warnings(document, compiler).each do |message|
+              finding = normalize_finding(:core_rule_duplicates, message, :info, positions,
+                                          code: "lint.upgrade.core_rule_duplicate")
+              next if suppressions&.suppressed?(finding)
+
+              findings << finding
+            end
+          end
+          if captures
+            strategies[:binding_coverage].report(document).each do |rule, list|
+              list.each do |capture|
+                message = "rule #{rule}: capture #{capture.inspect} is not " \
+                          "referenced by any bindings path"
+                finding = Diagnostic.new(code: "lint.capture_unreferenced",
+                                         severity: :warning, rule: rule.to_s,
+                                         line: positions.dig(rule.to_s, 0),
+                                         column: positions.dig(rule.to_s, 1),
+                                         message: message)
+                fill_position(finding, positions)
+                next if suppressions&.suppressed?(finding)
+
+                findings << finding
+              end
+            end
+          end
+          findings
+        end
+
+        def normalize_finding(strategy, item, severity, positions, code: nil)
+          if item.is_a?(Diagnostic)
+            fill_position(item, positions)
+            return item
+          end
+
+          message = item.to_s
+          rule = rule_for(message)
+          line, column = positions[rule] if rule
+          Diagnostic.new(code: code || code_for(strategy, message),
+                         severity: severity, rule: rule, line: line,
+                         column: column, message: message)
+        end
+
+        def fill_position(diagnostic, positions)
+          return unless diagnostic.rule && diagnostic.line.nil?
+
+          line, column = positions[diagnostic.rule.to_s]
+          return unless line
+
+          diagnostic.line = line
+          diagnostic.column = column
+        end
+
+        RULE_PATTERNS = [
+          /\Arule "?([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)"?/,
+          /\Abinding on "([^"]+)"/,
+          /\Aleft recursion detected: ([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)/,
+        ].freeze
+
+        def rule_for(message)
+          return nil unless message
+
+          RULE_PATTERNS.each do |pattern|
+            match = message.match(pattern)
+            return match[1] if match
+          end
+          nil
+        end
+
+        # 1-based [line, column] for a character offset.
+        def line_column(source, offset)
+          return [nil, nil] unless offset
+
+          consumed = 0
+          source.to_s.lines.each_with_index do |line, index|
+            return [index + 1, offset - consumed + 1] if offset < consumed + line.length
+
+            consumed += line.length
+          end
+          [source.to_s.lines.length, 1]
+        end
+
+        # A parse/compile failure rendered as one structured diagnostic.
+        def error_diagnostic(source, error)
+          rule = rule_for(error.message)
+          line = nil
+          column = nil
+          if error.respond_to?(:offset) && error.offset
+            line, column = line_column(source, error.offset)
+          elsif rule
+            line, column = rule_positions(source)[rule]
+          end
+          code = case error
+                 when ParseError then "parse_error"
+                 when CompileError then "compile_error"
+                 else "error"
+                 end
+          Diagnostic.new(code: code, severity: :error, rule: rule,
+                         line: line, column: column, message: error.message)
+        end
+
+        def code_for(strategy, message)
+          case strategy.to_sym
+          when :left_recursion then "lint.left_recursion"
+          when :alternatives then alternative_code(message)
+          when :core_rule_style then "lint.core_rule_style"
+          when :authoring_contracts then authoring_code(message)
+          when :binding_coverage then "lint.binding_coverage"
+          when :binding_paths then "lint.binding_paths"
+          when :repetitions then "lint.repetitions"
+          when :rule_usage
+            message.include?("referenced by no rule") ? "lint.rule_usage.dead" : "lint.rule_usage.inline_candidate"
+          when :entry_placement then "lint.entry_placement"
+          else "lint.#{strategy}"
+          end
+        end
+
+        def alternative_code(message)
+          if message.include?("are identical")
+            "lint.alternatives.identical"
+          elsif message.include?("can never match")
+            "lint.alternatives.case_shadow"
+          elsif message.include?("can match empty input")
+            "lint.alternatives.empty_shadow"
+          elsif message.include?("shadows branch")
+            "lint.alternatives.shadow"
+          elsif message.include?("unreachable")
+            "lint.alternatives.dead_nullable"
+          elsif message.include?("order-dependent")
+            "lint.alternatives.order_dependent"
+          else
+            "lint.alternatives"
+          end
+        end
+
+        def authoring_code(message)
+          if message.include?("without a test section")
+            "lint.authoring.unpinned"
+          elsif message.include?("without a ## doc")
+            "lint.authoring.undocumented"
+          else
+            "lint.authoring_contracts"
+          end
+        end
+
         def register(name, strategy)
           strategies[name.to_sym] = strategy
         end
@@ -37,6 +362,7 @@ module Parsanol
             .reject { |strategy| strategy.respond_to?(:advisory?) && strategy.advisory? }
             .flat_map { |strategy| strategy.warnings(document, compiler) }
             .grep_v(Advisory)
+            .reject { |warning| warning.is_a?(Diagnostic) && warning.advisory? }
         end
 
         def strategies
@@ -60,6 +386,13 @@ module Parsanol
       # Ordered-choice hazards: the class of silent failures PEGs are
       # known for, turned into build failures plus recorded warnings.
       class Alternatives
+        UNKNOWN_REASON = "first set not statically known"
+        SHARED_REASON = "shared first bytes; ordered choice is decisive"
+        ORDER_CODE = "lint.alternatives.order_dependent"
+        REPRESENTATIVE_PAIRS = 3
+        MAX_TOKEN_CLASS = 256
+        UNWRAP_KINDS = %i[cap ref].freeze
+
         def errors(document, compiler)
           checked(document, compiler).flat_map { |result| result[:errors] }
         end
@@ -77,15 +410,18 @@ module Parsanol
             document.rules.each do |name, node|
               next unless node.kind == :alt
 
-              results.concat(check_alternatives(name, node, compiler))
+              results.concat(check_alternatives(name, node, document, compiler))
             end
             results
           end
         end
 
-        def check_alternatives(name, node, compiler)
+        def check_alternatives(name, node, document, compiler)
           results = []
           branches = node.a
+          # One finding per (rule, reason) group: an N-branch alternation
+          # emits one grouped warning instead of N*(N-1)/2 pair lines.
+          buckets = { UNKNOWN_REASON => [], SHARED_REASON => [] }
           branches.each_with_index do |branch, index|
             if compiler.nullable?(branch) && index < branches.length - 1
               later = branches[(index + 1)..]
@@ -95,15 +431,30 @@ module Parsanol
                            # legitimately produce this (unordered ABNF choice), so
                            # it is a warning, not the shadowing hazard.
                            { errors: [],
-                             warnings: [Advisory.new(dead_nullable_warning(name, index + 1))] }
+                             warnings: [dead_nullable_diagnostic(name, index + 1)] }
                          else
                            { errors: [empty_shadow_error(name, index + 1)], warnings: [] }
                          end
             end
 
             branches[(index + 1)..].each_with_index do |later, j|
-              results << compare_branches(name, branch, index + 1, later, index + j + 2, compiler)
+              earlier_n = index + 1
+              later_n = index + j + 2
+              outcome = compare_branches(name, branch, earlier_n, later, later_n, document, compiler)
+              case outcome[:kind]
+              when :error
+                results << { errors: [outcome[:message]], warnings: [] }
+              when :warning
+                buckets[outcome[:reason]] << [earlier_n, later_n]
+              end
             end
+          end
+          [UNKNOWN_REASON, SHARED_REASON].each do |reason|
+            pairs = buckets[reason]
+            next if pairs.empty?
+
+            results << { errors: [],
+                         warnings: [order_diagnostic(name, pairs, reason, branches.length)] }
           end
           results
         end
@@ -113,46 +464,73 @@ module Parsanol
             "shadows all later branches"
         end
 
-        def dead_nullable_warning(name, branch_number)
-          "rule #{name}: branches after #{branch_number} are unreachable " \
-            "(that branch always succeeds) — dead code, acceptance unchanged"
+        def dead_nullable_diagnostic(name, branch_number)
+          message = "rule #{name}: branches after #{branch_number} are unreachable " \
+                    "(that branch always succeeds) — dead code, acceptance unchanged"
+          Diagnostic.new(code: "lint.alternatives.dead_nullable",
+                         severity: :warning, rule: name.to_s,
+                         branch: branch_number, branches: [branch_number],
+                         message: message, reason: "nullable branch always succeeds",
+                         advisory: true)
         end
 
-        def compare_branches(name, earlier, earlier_n, later, later_n, compiler)
+        # rubocop:disable Metrics/ParameterLists -- the lint pair walk
+        # carries both branch positions plus the analysis facade.
+        def compare_branches(name, earlier, earlier_n, later, later_n, document, compiler)
           earlier_lit = literal_string(earlier)
           later_lit = literal_string(later)
           earlier_fold = literal_fold(earlier)
           if earlier_lit && later_lit
             if earlier_lit == later_lit
-              return { errors: ["rule #{name}: branches #{earlier_n} and #{later_n} are identical"], warnings: [] }
+              return { kind: :error,
+                       message: "rule #{name}: branches #{earlier_n} and #{later_n} are identical" }
             elsif later_lit.start_with?(earlier_lit)
-              return { errors: [shadow_error(name, earlier_n, earlier_lit, later_n, later_lit)], warnings: [] }
+              return { kind: :error,
+                       message: shadow_error(name, earlier_n, earlier_lit, later_n, later_lit) }
             elsif earlier_fold && earlier_lit.casecmp(later_lit).zero?
               # A case-insensitive earlier literal matches every casing
               # the later literal could: the later branch is dead (same
               # class as the prefix shadow above).
-              return { errors: [case_shadow_error(name, earlier_n, earlier_lit, later_n, later_lit)], warnings: [] }
+              return { kind: :error,
+                       message: case_shadow_error(name, earlier_n, earlier_lit, later_n, later_lit) }
             end
           end
+          return { kind: :none } if guarded_pair_safe?(earlier, later, document, compiler)
+
           first_earlier = compiler.first_set(earlier) - [Compiler::EPS]
           first_later = compiler.first_set(later) - [Compiler::EPS]
           if first_earlier.include?(Compiler::ANY) || first_later.include?(Compiler::ANY)
-            return { errors: [], warnings: [order_warning(name, earlier_n, later_n, "first set not statically known")] }
+            return { kind: :warning, reason: UNKNOWN_REASON }
           end
-          return { errors: [], warnings: [] } if !first_earlier.intersect?(first_later)
+          return { kind: :none } if !first_earlier.intersect?(first_later)
 
-          { errors: [],
-            warnings: [order_warning(name, earlier_n, later_n, "shared first bytes; ordered choice is decisive")] }
+          { kind: :warning, reason: SHARED_REASON }
+        end
+        # rubocop:enable Metrics/ParameterLists
+
+        def order_diagnostic(name, pairs, reason, branch_count)
+          if pairs.length == 1
+            earlier, later = pairs.first
+            message = "rule #{name}: branches #{earlier} and #{later} are order-dependent (#{reason})"
+            Diagnostic.new(code: ORDER_CODE, severity: :warning, rule: name.to_s,
+                           branch: earlier, branches: [earlier, later], count: 1,
+                           message: message, reason: reason)
+          else
+            reps = pairs.first(REPRESENTATIVE_PAIRS)
+              .map { |a, b| "branches #{a} and #{b}" }.join(", ")
+            message = "rule #{name}: #{pairs.length} branch pairs are order-dependent (#{reason}) " \
+                      "among #{branch_count} branches; e.g. #{reps}"
+            Diagnostic.new(code: ORDER_CODE, severity: :warning, rule: name.to_s,
+                           branch: pairs.first[0],
+                           branches: pairs.first(REPRESENTATIVE_PAIRS).flatten.uniq,
+                           count: pairs.length, message: message, reason: reason)
+          end
         end
 
         def shadow_error(name, earlier_n, earlier_lit, later_n, later_lit)
           "rule #{name}: branch #{earlier_n} (#{earlier_lit.inspect}) shadows " \
             "branch #{later_n} (#{later_lit.inspect}) — reorder longest-first or " \
             "the shorter always wins"
-        end
-
-        def order_warning(name, earlier_n, later_n, reason)
-          "rule #{name}: branches #{earlier_n} and #{later_n} are order-dependent (#{reason})"
         end
 
         def literal_fold(node)
@@ -170,6 +548,178 @@ module Parsanol
           when :lit then node.a
           when :seq
             node.a.map { |child| literal_string(child) }.join if node.a.all? { |child| child.kind == :lit }
+          end
+        end
+
+        # ---- word-boundary guarded literal tokens (#639) -----------------
+        #
+        # A branch of the shape `... token !guard`, where token is a fixed
+        # sequence of one-character sets and `!guard` is a negative
+        # lookahead rejecting a character class, is a "guarded word"
+        # (EXPRESS's keyword rules: shared whitespace skip, then
+        # `%x41 / %x61 ...` letters, then `!([A-Za-z0-9_])`). Between two
+        # such branches ordering is irrelevant when their first token
+        # character sets are disjoint, or when the shorter word is a
+        # prefix of the longer and its guard rejects the longer word's
+        # next character set. Leading nullable items (the shared
+        # whitespace skip) are peeled before the token analysis.
+        def guarded_pair_safe?(earlier, later, document, compiler)
+          w1 = guarded_word(earlier, document, compiler)
+          return false if w1.nil?
+
+          w2 = guarded_word(later, document, compiler)
+          return false if w2.nil?
+
+          p1 = w1[:positions]
+          p2 = w2[:positions]
+          return true unless p1[0].intersect?(p2[0])
+
+          both_guarded = !w1[:guard].nil? && !w2[:guard].nil?
+          if both_guarded
+            shared = [p1.length, p2.length].min
+            return true if (0...shared).any? { |i| !p1[i].intersect?(p2[i]) }
+          end
+
+          if p1.length == p2.length
+            false
+          elsif p1.length < p2.length
+            p1 == p2[0, p1.length] &&
+              !w1[:guard].nil? && (p2[p1.length] - w1[:guard]).empty?
+          else
+            p2 == p1[0, p2.length] &&
+              !w2[:guard].nil? && (p1[p2.length] - w2[:guard]).empty?
+          end
+        end
+
+        def guarded_word(node, document, compiler)
+          seen = Set.new
+          node = unwrap_analysis_node(node, document, seen)
+          return nil if node.nil?
+
+          units =
+            if node.kind == :seq
+              items = node.a
+              return nil if items.empty?
+
+              index = 0
+              index += 1 while index < items.length - 1 && compiler.nullable?(items[index])
+              items[index..].each_with_object([]) do |item, acc|
+                parsed = token_units(item, document, compiler, seen)
+                return nil if parsed.nil?
+
+                acc.concat(parsed)
+              end
+            else
+              token_units(node, document, compiler, seen)
+            end
+          return nil if units.nil? || units.empty?
+
+          positions = []
+          guard = nil
+          units.each_with_index do |unit, position|
+            if unit[:kind] == :chars
+              return nil if guard
+
+              positions << unit[:set]
+            else
+              return nil unless position == units.length - 1
+
+              guard = unit[:set]
+            end
+          end
+          return nil if positions.empty?
+
+          { positions: positions, guard: guard }
+        end
+
+        def token_units(node, document, compiler, seen)
+          node = unwrap_analysis_node(node, document, seen)
+          return nil if node.nil?
+
+          case node.kind
+          when :lit
+            node.a.each_char.map do |ch|
+              { kind: :chars, set: literal_char_set(ch, node.b) }
+            end
+          when :class
+            set = range_set(node.a)
+            set.nil? ? nil : [{ kind: :chars, set: set }]
+          when :alt
+            union = Set.new
+            node.a.each do |branch|
+              units = token_units(branch, document, compiler, seen)
+              return nil unless units && units.length == 1 && units[0][:kind] == :chars
+
+              union |= units[0][:set]
+            end
+            [{ kind: :chars, set: union }]
+          when :seq
+            node.a.each_with_object([]) do |item, acc|
+              units = token_units(item, document, compiler, seen)
+              return nil if units.nil?
+
+              acc.concat(units)
+            end
+          when :pred
+            return nil unless node.a == false && node.c != :behind
+
+            guard = char_class_set(node.b, document, seen)
+            guard.nil? ? nil : [{ kind: :guard, set: guard }]
+          end
+        end
+
+        def unwrap_analysis_node(node, document, seen)
+          while node && UNWRAP_KINDS.include?(node.kind)
+            if node.kind == :cap
+              node = node.b
+            else
+              name = node.a
+              return nil if seen.include?(name)
+
+              seen << name
+              node = document.rules[name]
+            end
+          end
+          node
+        end
+
+        def literal_char_set(char, fold)
+          set = Set.new([char.ord])
+          if fold
+            char.upcase.each_char { |c| set << c.ord }
+            char.downcase.each_char { |c| set << c.ord }
+          end
+          set
+        end
+
+        def range_set(ranges)
+          total = ranges.inject(0) { |acc, (lo, hi)| acc + (hi - lo + 1) }
+          return nil if total > MAX_TOKEN_CLASS
+
+          ranges.inject(Set.new) do |acc, (lo, hi)|
+            acc + lo.upto(hi).to_set
+          end
+        end
+
+        def char_class_set(node, document, seen)
+          node = unwrap_analysis_node(node, document, seen)
+          return nil if node.nil?
+
+          case node.kind
+          when :class then range_set(node.a)
+          when :lit
+            return nil unless node.a.length == 1
+
+            literal_char_set(node.a, node.b)
+          when :alt
+            set = Set.new
+            node.a.each do |branch|
+              branch_set = char_class_set(branch, document, seen)
+              return nil if branch_set.nil?
+
+              set |= branch_set
+            end
+            set
           end
         end
       end

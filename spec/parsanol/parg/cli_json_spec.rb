@@ -182,7 +182,7 @@ RSpec.describe "parg CLI structured output" do
         )
         expect(undocumented["message"]).to include("digit")
         expect(payload["diagnostics"].map(&:keys))
-          .to all(contain_exactly("code", "severity", "rule", "line", "column", "message"))
+          .to all(include("code", "severity", "rule", "line", "column", "message"))
       end
     end
 
