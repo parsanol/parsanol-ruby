@@ -813,6 +813,30 @@ module Parsanol
       # Rule documentation embedded from ## doc comments.
       def rule_docs = @envelope.fetch("docs", {})
 
+      # Capture-path introspection (parsanol-ruby#645): the explicit `as`
+      # captures of an entry's grammar as a deterministic schema --
+      # dot-joined nesting paths, unique labels, and leaf/composite
+      # classification. Computed from the artifact's embedded grammar
+      # (no envelope field: nothing changes on the cross-engine wire).
+      # With no argument, every entry keyed by name. This describes the
+      # grammar-authored captures (the binding layer's vocabulary);
+      # edition-2 implicit Named wrappers are structural and not listed.
+      def capture_paths(entry_name = nil)
+        if entry_name.nil?
+          entries.to_h { |name| [name, capture_paths(name)] }
+        else
+          # No entry body is needed (the schema comes from the source), so
+          # a packed load is not forced into materializing one.
+          unless @envelope["entries"].key?(entry_name)
+            raise ArtifactError, "unknown entry #{entry_name.inspect}"
+          end
+
+          @capture_paths ||= {}
+          @capture_paths[entry_name] ||=
+            CapturePaths.for_entry(compiler.document, entry_name)
+        end
+      end
+
       # Structured parse diagnostics (PN 2): {offset, message} for the
       # deepest failure of the most recent parse attempt on this entry.
       # Structured parse diagnostics — the flat v1 wire format every

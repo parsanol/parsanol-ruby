@@ -1176,7 +1176,7 @@ module Parsanol
         when :rep, :lazy_rep then Node.new(node.kind, substitute_refs(node.a, from, to), node.b, node.c)
         when :opt, :lazy_opt then Node.new(node.kind, substitute_refs(node.a, from, to))
         when :pred then Node.new(:pred, node.a, substitute_refs(node.b, from, to), node.c)
-        when :cap then Node.new(:cap, node.a, substitute_refs(node.b, from, to))
+        when :cap then Node.new(:cap, node.a, substitute_refs(node.b, from, to), node.c)
         when :state_push
           if node.b.is_a?(Node)
             Node.new(:state_push, node.a, substitute_refs(node.b, from, to))

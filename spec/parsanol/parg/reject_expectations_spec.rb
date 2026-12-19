@@ -25,7 +25,7 @@ RSpec.describe "PARG reject expectations and capture paths" do
   let(:base_source) do
     <<~PARG
       grammar Demo version "1.0.0" {
-        word = 1*%x61-7A as w
+        word = 1*%x61-7A
         pair = left "-" right
         left = word
         right = word

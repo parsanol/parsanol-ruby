@@ -47,6 +47,7 @@ module Parsanol
     autoload :Diff, "parsanol/parg/diff"
     autoload :Preprocess, "parsanol/parg/preprocess"
     autoload :Visitor, "parsanol/parg/visitor"
+    autoload :CapturePaths, "parsanol/parg/capture_paths"
     autoload :Imports, "parsanol/parg/imports"
     autoload :ImportMap, "parsanol/parg/import_map"
     autoload :Suite, "parsanol/parg/authoring"

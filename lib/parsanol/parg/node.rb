@@ -20,7 +20,7 @@ module Parsanol
     #   [:lazy_opt, child]                lazy maybe: absent until the
     #                                     continuation fails (ruby#641)
     #   [:pred,  positive, child]         &x / !x
-    #   [:cap,   name, child]             x as name
+    #   [:cap,   name, child, offset]     x as name (offset = name token)
     #   [:ref,   name]                    rule reference
     #   [:table, table, column, ignore_case]  alternatives expanded from
     #                                     data; ignore_case = match each

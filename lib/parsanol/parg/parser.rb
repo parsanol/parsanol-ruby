@@ -632,7 +632,10 @@ module Parsanol
         skip_body_ws
         if peek&.type == :ident && peek.value == "as"
           advance
-          node = Node.new(:cap, ident.value, node)
+          name_token = ident
+          # The name token's character offset rides the :cap node (slot
+          # c) so compile-time diagnostics can report line/column.
+          node = Node.new(:cap, name_token.value, node, name_token.offset)
         end
         node
       end
