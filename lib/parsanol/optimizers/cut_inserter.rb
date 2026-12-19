@@ -79,12 +79,13 @@ module Parsanol
       # Optimize a Repetition atom by recursively optimizing its parslet
       def optimize_repetition(rep)
         optimized_parslet = optimize(rep.parslet)
-        # Create new repetition with same min/max
-        # Note: We use default tag since it's not exposed as a reader
+        # Create new repetition with same min/max/tag/laziness
         Parsanol::Atoms::Repetition.new(
           optimized_parslet,
           rep.min,
           rep.max,
+          rep.result_tag,
+          lazy: rep.lazy,
         )
       end
 

@@ -16,6 +16,10 @@ module Parsanol
       # @param parslet [Parsanol::Atoms::Repetition] repetition to optimize
       # @return [Parsanol::Atoms::Base] optimized parslet
       def visit_repetition(parslet)
+        # Lazy repetitions are continuation-sensitive: leave the quantifier
+        # alone (parsanol-ruby#641).
+        return parslet if parslet.lazy
+
         # First optimize the child
         inner = visit(parslet.parslet)
 

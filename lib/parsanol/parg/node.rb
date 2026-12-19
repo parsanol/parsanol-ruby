@@ -13,8 +13,12 @@ module Parsanol
     #   [:boundary, positive]             \b / \B word boundary predicate
     #   [:seq,   items]
     #   [:alt,   branches]                ordered choice
-    #   [:rep,   child, min, max]         max nil = unbounded
+    #   [:rep,   child, min, max]         max nil = unbounded (greedy)
+    #   [:lazy_rep, child, min, max]      lazy: minimal match, expands on
+    #                                     continuation failure (ruby#641)
     #   [:opt,   child]                   maybe (0..1)
+    #   [:lazy_opt, child]                lazy maybe: absent until the
+    #                                     continuation fails (ruby#641)
     #   [:pred,  positive, child]         &x / !x
     #   [:cap,   name, child]             x as name
     #   [:ref,   name]                    rule reference

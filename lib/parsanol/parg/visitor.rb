@@ -8,7 +8,8 @@ module Parsanol
       CHILDREN = {
         lit: [], class: [], category: [], named_class: [], shorthand: [],
         boundary: [], re: [], ref: [],
-        seq: :a, alt: :a, rep: %i[a], opt: %i[a], pred: %i[b], cap: %i[b],
+        seq: :a, alt: :a, rep: %i[a], opt: %i[a], lazy_rep: %i[a],
+        lazy_opt: %i[a], pred: %i[b], cap: %i[b],
         table: []
       }.freeze
 
@@ -50,9 +51,9 @@ module Parsanol
         case node.kind
         when :seq, :alt
           node.class.new(node.a.map { |child| rewrite(child) })
-        when :rep
+        when :rep, :lazy_rep
           Node.new(node.kind, rewrite(node.a), node.b, node.c)
-        when :opt
+        when :opt, :lazy_opt
           Node.new(node.kind, rewrite(node.a))
         when :pred
           Node.new(node.kind, node.a, rewrite(node.b), node.c)

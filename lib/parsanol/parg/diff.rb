@@ -246,6 +246,8 @@ module Parsanol
           "(alt #{alt['atoms'].map { |i| render_atom(atoms, i, depth + 1) }.join(' ')})"
         elsif (rep = a["Repetition"])
           "(rep #{rep['min']} #{rep['max'].nil? ? '*' : rep['max']} #{rep['tag']} #{render_atom(atoms, rep['atom'], depth + 1)})"
+        elsif (rep = a["LazyRepetition"])
+          "(lazy-rep #{rep['min']} #{rep['max'].nil? ? '*' : rep['max']} #{rep['tag']} #{render_atom(atoms, rep['atom'], depth + 1)})"
         elsif (named = a["Named"])
           "(name \"#{named['name']}\" #{render_atom(atoms, named['atom'], depth + 1)})"
         elsif (entity = a["Entity"])

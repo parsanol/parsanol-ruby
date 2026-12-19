@@ -31,7 +31,7 @@ module Parsanol
       INLINE_COMMENT = %i[comment doc].freeze
       COMMENT_HEAD = (LAYOUT + INLINE_COMMENT).freeze
       NO_SPACE_AFTER = ["(", "[", "!", "&", "."].freeze
-      NO_SPACE_BEFORE = [")", "]", ",", ":", "."].freeze
+      NO_SPACE_BEFORE = [")", "]", ",", ":", ".", "?"].freeze
       INDENT = "  "
 
       module_function

@@ -23,8 +23,49 @@ module Parsanol
       # @return [Symbol] result tag
       attr_reader :result_tag
 
+      # @return [Boolean] lazy (minimal) repetition (parsanol-ruby#641)
+      attr_reader :lazy
+
       # Alias for compatibility
       alias tag result_tag
+
+      # Resolve an atom through Entity/Named wrappers to a lazy repetition.
+      # Returns `[repetition, names]` (names outermost-first) or nil when
+      # the spine is not a lazy repetition. Entities are transparent rule
+      # references; Named wrappers contribute capture names in outer-to-
+      # inner order.
+      def self.lazy_spine(atom)
+        names = []
+        current = atom
+        seen = {}
+        steps = 0
+        while steps < 64
+          steps += 1
+          case current
+          when Parsanol::Atoms::Named
+            names << current.name
+            current = current.parslet
+          when Parsanol::Atoms::Entity
+            key = current.object_id
+            return nil if seen[key]
+
+            seen[key] = true
+            nxt = begin
+              current.parslet
+            rescue StandardError
+              nil
+            end
+            return nil if nxt.nil? || nxt.equal?(current)
+
+            current = nxt
+          when Parsanol::Atoms::Repetition
+            return current.lazy ? [current, names] : nil
+          else
+            return nil
+          end
+        end
+        nil
+      end
 
       # Creates a new repetition.
       #
@@ -32,7 +73,10 @@ module Parsanol
       # @param min_count [Integer] minimum repetitions
       # @param max_count [Integer, nil] maximum repetitions
       # @param tag [Symbol] result tag
-      def initialize(parser, min_count, max_count, tag = :repetition)
+      # @param lazy [Boolean] lazy (minimal) repetition (ruby#641): matches
+      #   `min` iterations when standalone; a Sequence element expands when
+      #   the continuation fails
+      def initialize(parser, min_count, max_count, tag = :repetition, lazy: false)
         super()
 
         # Handle nil max_count (unbounded repetition)
@@ -44,6 +88,7 @@ module Parsanol
         @min = min_count
         @max = max_count
         @result_tag = tag
+        @lazy = lazy
 
         # Internal value for comparisons (nil becomes infinity)
         @max_internal = max_count || Float::INFINITY
@@ -88,6 +133,11 @@ module Parsanol
       end
 
       def try_repetition(source, context, consume_all)
+        # A lazy repetition is minimal when applied standalone (not as a
+        # Sequence element, where Sequence drives the continuation
+        # backtracking): match exactly `min` iterations.
+        return try_lazy_minimal(source, context, consume_all) if @lazy
+
         return try_compatible(source, context, consume_all) if context.parslet_compatible?
 
         # Check for tree memoization support
@@ -178,6 +228,49 @@ module Parsanol
         return context.err_at(self, source, min_error, start_pos, [failure]) if count < @min
         if consume_all && source.chars_left.positive?
           return context.err(self, source, @extra_error, [failure])
+        end
+
+        ok(result)
+      end
+
+      # Standalone lazy repetition (parsanol-ruby#641): the minimal match —
+      # exactly `min` iterations. Continuation-aware expansion lives in
+      # Sequence; everywhere else this is the whole semantics.
+      def try_lazy_minimal(source, context, consume_all)
+        start_pos = source.bytepos
+        occurrence = 0
+        result = Array.new(@min + 1)
+        result[0] = @result_tag
+        last_failure = nil
+
+        while occurrence < @min
+          iteration_start = source.bytepos
+          success, value = @parslet.apply(source, context, false)
+          unless success
+            last_failure = value
+            source.bytepos = iteration_start
+            source.bytepos = start_pos
+            return context.err_at(self, source, min_error, start_pos,
+                                  failure_children(last_failure))
+          end
+
+          occurrence += 1
+          result[occurrence] = value
+          # A zero-width iteration counts once and ends the loop (C3);
+          # fewer than `min` iterations then fail the repetition.
+          break if source.bytepos == iteration_start
+        end
+
+        if occurrence < @min
+          source.bytepos = start_pos
+          return context.err_at(self, source, min_error, start_pos,
+                                failure_children(last_failure))
+        end
+
+        if consume_all && source.chars_left.positive?
+          Recovery.stash_partial(source.bytepos, result[1, occurrence], @result_tag)
+          return context.err(self, source, @extra_error,
+                             failure_children(last_failure))
         end
 
         ok(result)

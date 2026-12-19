@@ -226,8 +226,9 @@ module Parsanol
         case node.kind
         when :seq then Node.new(:seq, node.a.map { |child| copy(child, prefix, local_rules) })
         when :alt then Node.new(:alt, node.a.map { |child| copy(child, prefix, local_rules) })
-        when :rep then Node.new(:rep, copy(node.a, prefix, local_rules), node.b, node.c)
-        when :opt then Node.new(:opt, copy(node.a, prefix, local_rules))
+        when :rep, :lazy_rep
+          Node.new(node.kind, copy(node.a, prefix, local_rules), node.b, node.c)
+        when :opt, :lazy_opt then Node.new(node.kind, copy(node.a, prefix, local_rules))
         when :pred
           Node.new(:pred, node.a, copy(node.b, prefix, local_rules), node.c)
         when :cap then Node.new(:cap, node.a, copy(node.b, prefix, local_rules))

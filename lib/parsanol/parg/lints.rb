@@ -822,7 +822,7 @@ module Parsanol
             when :alt, :seq then node.a.each { |child| walk.call(child) }
             when :cap, :pred then walk.call(node.b)
             when :state_push, :set then walk.call(node.b) if node.b.is_a?(Node)
-            when :state_scope, :rep, :opt then walk.call(node.a)
+            when :state_scope, :rep, :opt, :lazy_rep, :lazy_opt then walk.call(node.a)
             when :switch
               node.b.each do |pair|
                 rule = pair[1]
@@ -920,7 +920,7 @@ module Parsanol
             if node.b.is_a?(Node)
               collect_captures(node.b, document, captures, seen, follow_refs: follow_refs)
             end
-          when :state_scope, :rep, :opt
+          when :state_scope, :rep, :opt, :lazy_rep, :lazy_opt
             collect_captures(node.a, document, captures, seen, follow_refs: follow_refs)
           end
         end
@@ -1003,7 +1003,7 @@ module Parsanol
             # `1*x as n` compiles to cap(n, rep): the capture WRAPS its
             # repetition, so a repetition in either position makes the
             # capture repeated.
-            repeated = under_rep || node.b&.kind == :rep
+            repeated = under_rep || %i[rep lazy_rep].include?(node.b&.kind)
             entry[0] ||= repeated
             inside.each { |parent| entry[1] |= [parent] unless entry[1].include?(parent) }
             walk(node.b, seen, under_rep: repeated, inside: inside + [node.a])
@@ -1020,9 +1020,9 @@ module Parsanol
             walk(node.b, seen, under_rep: under_rep, inside: inside)
           when :state_push, :set
             walk(node.b, seen, under_rep: under_rep, inside: inside) if node.b.is_a?(Node)
-          when :state_scope, :opt
+          when :state_scope, :opt, :lazy_opt
             walk(node.a, seen, under_rep: under_rep, inside: inside)
-          when :rep
+          when :rep, :lazy_rep
             walk(node.a, seen, under_rep: true, inside: inside)
           end
         end
@@ -1051,7 +1051,7 @@ module Parsanol
 
           kind = node.kind
           errors =
-            if kind == :rep && node.c.nil? && compiler.nullable?(node.a)
+            if %i[rep lazy_rep].include?(kind) && node.c.nil? && compiler.nullable?(node.a)
               ["rule #{name}: repetition body can match empty input — " \
                "unbounded repetition is an invalid grammar"]
             else
@@ -1061,7 +1061,7 @@ module Parsanol
             case kind
             when :pred, :cap then [node.b]
             when :state_push, :set then node.b.is_a?(Node) ? [node.b] : []
-            when :rep, :opt, :state_scope then [node.a]
+            when :rep, :opt, :lazy_rep, :lazy_opt, :state_scope then [node.a]
             when :seq, :alt then node.a
             else []
             end
@@ -1123,7 +1123,7 @@ module Parsanol
             collect_refs(node.b, document, seen, counts)
           when :state_push, :set
             collect_refs(node.b, document, seen, counts) if node.b.is_a?(Node)
-          when :state_scope, :rep, :opt
+          when :state_scope, :rep, :opt, :lazy_rep, :lazy_opt
             collect_refs(node.a, document, seen, counts)
           when :switch
             node.b.each { |pair| counts[pair[1]] += 1 }

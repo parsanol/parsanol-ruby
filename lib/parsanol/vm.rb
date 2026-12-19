@@ -44,11 +44,19 @@ module Parsanol
     RUN_STR = 25
     SEQ_SIMPLE = 26
     BYTE_DISPATCH = 27
+    # Lazy repetition (parsanol-ruby#641): minimal-first sequence matching.
+    LAZY_INIT = 28
+    LAZY_CHOICE = 29
+    LAZY_COUNT = 30
+    LAZY_EXIT = 31
+    LAZY_EPOCH_BEGIN = 32
+    LAZY_EPOCH_END = 33
 
     K_ALT = 0
     K_REP = 1
     K_LOOK_FAIL = 2
     K_NEG = 3
+    K_EPOCH = 4
 
     SEQ_MARK = Object.new.freeze
 
@@ -92,7 +100,10 @@ module Parsanol
       REP_STEP => "REP_STEP", REP_EXIT => "REP_EXIT",
       MAYBE_RE => "MAYBE_RE", MAYBE_STR => "MAYBE_STR",
       RUN_RE => "RUN_RE", RUN_STR => "RUN_STR",
-      SEQ_SIMPLE => "SEQ_SIMPLE", BYTE_DISPATCH => "BYTE_DISPATCH"
+      SEQ_SIMPLE => "SEQ_SIMPLE", BYTE_DISPATCH => "BYTE_DISPATCH",
+      LAZY_INIT => "LAZY_INIT", LAZY_CHOICE => "LAZY_CHOICE",
+      LAZY_COUNT => "LAZY_COUNT", LAZY_EXIT => "LAZY_EXIT",
+      LAZY_EPOCH_BEGIN => "LAZY_EPOCH_BEGIN", LAZY_EPOCH_END => "LAZY_EPOCH_END"
     }.freeze
 
     STEP_BUDGET_FACTOR = 200
@@ -664,6 +675,12 @@ module Parsanol
           n = parslets.size
           return nil if n.zero?
 
+          # A sequence containing a lazy repetition (ruby#641) takes the
+          # continuation-backtracking lowering.
+          if parslets.any? { |child| Parsanol::Atoms::Repetition.lazy_spine(child) }
+            return compile_lazy_sequence(parslets, consume_all)
+          end
+
           simple = simple_children(parslets, consume_all)
           if simple
             emit(SEQ_SIMPLE, simple, nil, nil)
@@ -744,6 +761,8 @@ module Parsanol
           jumps.each { |j| patch(j, 1, flat(@ops.size)) }
           self
         when Parsanol::Atoms::Repetition
+          return compile_lazy_standalone(atom, consume_all) if atom.lazy
+
           compile_repetition(atom, consume_all)
         when Parsanol::Atoms::Named
           return nil unless compile_atom(atom.parslet, consume_all)
@@ -857,7 +876,7 @@ module Parsanol
         when Parsanol::Atoms::Repetition
           min = atom.min
           max = atom.max
-          return nil if max&.zero? || spine
+          return nil if atom.lazy || max&.zero? || spine
 
           body = atom.parslet
           if min.zero? && max == 1
@@ -929,6 +948,73 @@ module Parsanol
         patch(step, 1, flat(test))
         patch(step, 2, flat(exit_))
         self
+      end
+
+      # Standalone lazy repetition (parsanol-ruby#641): the minimal match
+      # is exactly `min` iterations (no continuation exists outside a
+      # Sequence element position).
+      def compile_lazy_standalone(atom, consume_all)
+        @backtracking_prone = true
+        emit(LAZY_EPOCH_BEGIN)
+        emit(LAZY_INIT, atom.min, atom.min)
+        atom.min.times do
+          return nil unless compile_atom(atom.parslet, false)
+
+          emit(LAZY_COUNT)
+        end
+        emit(LAZY_EXIT, atom.result_tag, consume_all ? 1 : 0, nil)
+        emit(LAZY_EPOCH_END)
+        self
+      end
+
+      # A sequence containing a lazy repetition (parsanol-ruby#641):
+      # each lazy element compiles to a minimal-first loop whose CHOICE
+      # keeps the continuation reachable for expansion. Body blocks are
+      # emitted after the sequence tail and jumped over.
+      def compile_lazy_sequence(parslets, consume_all)
+        emit(SEQ_BEGIN)
+        emit(LAZY_EPOCH_BEGIN)
+        last = parslets.size - 1
+        bodies = []
+        idx = 0
+        while idx < parslets.size
+          child = parslets[idx]
+          spine = Parsanol::Atoms::Repetition.lazy_spine(child)
+          if spine
+            rep, names = spine
+            return nil unless compile_lazy_element(rep, names, consume_all && idx == last, bodies)
+          else
+            return nil unless compile_atom(child, consume_all && idx == last)
+          end
+          idx += 1
+        end
+        emit(SEQ_END)
+        emit(LAZY_EPOCH_END)
+        skip = emit(JMP, nil)
+        bodies.each do |choice_idx, body|
+          patch(choice_idx, 1, flat(@ops.size))
+          return nil unless compile_atom(body, false)
+
+          emit(LAZY_COUNT)
+          emit(JMP, flat(choice_idx))
+        end
+        patch(skip, 1, flat(@ops.size))
+        self
+      end
+
+      def compile_lazy_element(rep, names, must_consume, bodies)
+        @backtracking_prone = true
+        emit(LAZY_INIT, rep.max, rep.min)
+        rep.min.times do
+          return nil unless compile_atom(rep.parslet, false)
+
+          emit(LAZY_COUNT)
+        end
+        choice_idx = emit(LAZY_CHOICE, nil)
+        emit(LAZY_EXIT, rep.result_tag, must_consume ? 1 : 0, nil)
+        names.reverse_each { |name| emit(NAME_END, name) }
+        bodies << [choice_idx, rep.parslet]
+        true
       end
 
       def compile_entity(atom, consume_all)
@@ -1573,6 +1659,61 @@ module Parsanol
               rstack << values
               pc += 4
             end
+          when LAZY_INIT
+            frames << [] << pos << ops[pc + 1] << ops[pc + 2]
+            pc += 4
+          when LAZY_CHOICE
+            cbase = frames.size - FRAME_STRIDE
+            values = frames[cbase]
+            cap = frames[cbase + 2]
+            if cap != -1 && !(cap && values.size >= cap)
+              bt << ops[pc + 1] << pos << rstack.size << frames.size << calls.size << K_ALT
+            end
+            pc += 4
+          when LAZY_COUNT
+            cbase = frames.size - FRAME_STRIDE
+            values = frames[cbase]
+            old_end = frames[cbase + 1]
+            values << rstack.pop
+            if pos == old_end
+              frames[cbase + 2] = -1
+              pc = values.size < frames[cbase + 3] ? fail_pc : pc + 4
+            else
+              frames[cbase + 1] = pos
+              pc += 4
+            end
+          when LAZY_EXIT
+            cbase = frames.size - FRAME_STRIDE
+            if ops[pc + 2] == 1 && pos != n
+              pc = fail_pc
+            else
+              values = frames[cbase]
+              out = Array.new(values.size + 1)
+              out[0] = ops[pc + 1]
+              i = 1
+              values.each do |v|
+                out[i] = v
+                i += 1
+              end
+              rstack << out
+              pc += 4
+            end
+          when LAZY_EPOCH_BEGIN
+            bt << 0 << 0 << rstack.size << frames.size << calls.size << K_EPOCH
+            pc += 4
+          when LAZY_EPOCH_END
+            until bt.empty?
+              kind = bt[-1]
+              break unless [K_ALT, K_EPOCH].include?(kind)
+
+              cbase_epoch = bt[-3]
+              bt.pop(BT_STRIDE)
+              if kind == K_EPOCH
+                frames.slice!(cbase_epoch..) if frames.size > cbase_epoch
+                break
+              end
+            end
+            pc += 4
           when HALT
             if @consume_all && pos != n
               pc = fail_pc
@@ -1668,7 +1809,9 @@ module Parsanol
             frames.slice!(cbase..)
             unwind(bt, rstack, frames, calls, memo, memo_stack)
           end
-        when K_LOOK_FAIL
+        when K_LOOK_FAIL, K_EPOCH
+          # Lookahead body failed, or a lazy-sequence epoch marker
+          # (parsanol-ruby#641): drop frames and keep unwinding.
           frames.slice!(cbase..) if frames.size > cbase
           unwind(bt, rstack, frames, calls, memo, memo_stack)
         when K_NEG

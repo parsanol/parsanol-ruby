@@ -258,14 +258,16 @@ module Parsanol
     end
 
     def serialize_repetition(atom)
-      {
-        "Repetition" => {
-          "atom" => serialize_atom(atom.parslet),
-          "min" => atom.min,
-          "max" => atom.max,
-          "tag" => atom.result_tag == :maybe ? "Maybe" : "Repetition",
-        },
+      payload = {
+        "atom" => serialize_atom(atom.parslet),
+        "min" => atom.min,
+        "max" => atom.max,
+        "tag" => atom.result_tag == :maybe ? "Maybe" : "Repetition",
       }
+      # A lazy repetition is a distinct wire variant (parsanol-ruby#641):
+      # engines predating it reject the unknown variant loudly instead of
+      # silently executing greedy semantics.
+      { atom.lazy ? "LazyRepetition" : "Repetition" => payload }
     end
 
     def serialize_named(atom)

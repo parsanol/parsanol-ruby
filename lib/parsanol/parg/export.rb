@@ -129,6 +129,7 @@ module Parsanol
               when "Sequence" then fields["atoms"].map { |child| lower(atoms, child) }.join(" ")
               when "Alternative" then "( #{fields['atoms'].map { |child| lower(atoms, child) }.join(' | ')} )"
               when "Repetition" then suffix(lower(atoms, fields["atom"]), fields["min"], fields["max"])
+              when "LazyRepetition" then unsupported("lazy repetition (*? / +? / ?? / [? x ])")
               when "Maybe" then suffix(lower(atoms, fields["atom"]), 0, 1)
               when "Named", "Entity" then "( #{lower(atoms, fields['atom'])} )"
               when "Lookahead" then unsupported("lookahead (!x / &x)")
