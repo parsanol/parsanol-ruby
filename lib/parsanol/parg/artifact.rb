@@ -382,7 +382,14 @@ module Parsanol
       # Re-run the grammar's in-file tests against this artifact. Returns
       # the failure descriptions; empty means every test passes.
       def run_tests(mode: :native)
-        run_test_list(@envelope.fetch("tests", []), mode: mode)
+        unless @envelope.key?("tests")
+          raise ArtifactError,
+                "artifact carries no embedded tests: the compile-time " \
+                "metadata was stripped (recompile without --strip-metadata " \
+                "to run them)"
+        end
+
+        run_test_list(@envelope["tests"], mode: mode)
       end
 
       # Run an external test list (suite files yield Document::Test
@@ -1029,7 +1036,15 @@ module Parsanol
 
       def compiler
         @compiler ||= begin
-          document = Parser.new(@envelope.fetch("source")).parse
+          source = @envelope["source"]
+          if source.nil?
+            raise ArtifactError,
+                  "artifact carries no embedded PARG source: the compile-time " \
+                  "metadata was stripped (--strip-metadata), so the pure-Ruby " \
+                  "atom lane cannot rebuild the grammar — use the native " \
+                  "stored-grammar lane or recompile without --strip-metadata"
+          end
+          document = Parser.new(source).parse
           # `use`-importing grammars carry dotted cross-grammar rule
           # references that only resolve once the imported sources merge;
           # without this the pure-Ruby path fails on artifacts whose

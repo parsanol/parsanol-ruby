@@ -881,6 +881,29 @@ unchanged. `semantics_hash` excludes both digests and the producer stamps
 (`compiler_version`, `unicode_tables`) — it remains the behavior
 fingerprint stable across re-bakes.
 
+#### E3.2 — Compile-time metadata split and sidecar
+
+Four envelope members are compile-time-only (`lint`, `source`, `docs`,
+`tests` — `Compiler::METADATA_FIELDS`, the same list as parsanol-rs
+`METADATA_FIELDS`). A `metadata: :strip` compile (CLI
+`parg compile --strip-metadata`) removes all four from the runtime
+artifact and re-derives the canonical `checksum` over the stripped
+payload; the byte tier (`byte_checksum`) is re-sealed over the emitted
+text. `semantics_hash` and `source_hash` are preserved verbatim from the
+full bake — stripping is a representation change, not a grammar change —
+so a stripped artifact's `semantics_hash` equals the unstripped bake's
+and is not re-derivable from the reduced payload. The compile-time fields
+travel to `<out>.meta.json` (`kind: "parg.lint-meta"`, `schema_version`,
+`artifact_checksum` binding the stripped artifact's `checksum`, plus the
+omitted fields). `--lint-sidecar` / `lint: :omit` remains the lint-only
+form (`artifact_checksum`, `kind`, `lint`, `schema_version`),
+byte-compatible with parsanol-rs `strip_metadata_with_lint_sidecar`;
+loaders read optional sidecar members leniently. Default compilation
+keeps all four inline. A stripped artifact parses on the runtime
+stored-grammar/native lane; paths that rebuild from embedded `source` or
+replay embedded `tests` report the missing metadata loudly rather than
+silently skipping.
+
 ---
 
 ## 13. Corpus coverage matrix

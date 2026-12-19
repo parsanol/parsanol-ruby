@@ -38,11 +38,23 @@ module Parsanol
       # lands on Result#lint_meta for a sidecar).
       LINT_MODES = %i[inline omit].freeze
 
-      Result = Struct.new(:atoms, :warnings, :envelope, :lint_meta)
+      # The compile-time-only envelope members (parsanol-ruby#640): never
+      # read while parsing. `metadata: :strip` removes all four from the
+      # runtime artifact; mirrors parsanol-rs#1009's METADATA_FIELDS.
+      METADATA_FIELDS = %w[lint source docs tests].freeze
 
-      def self.compile(document, tables_dir: nil, lint: :inline, portable: false,
-                       enforce_tests: true)
-        new(document, tables_dir, lint: lint, portable: portable)
+      # `metadata:` compile modes: :inline keeps the compile-time metadata
+      # in the envelope (default, backward compatible); :strip omits
+      # lint/source/docs/tests from the runtime artifact (the sidecar
+      # carries them). :omit is accepted as an alias for :strip.
+      METADATA_MODES = %i[inline strip omit].freeze
+
+      Result = Struct.new(:atoms, :warnings, :envelope, :lint_meta, :metadata)
+
+      def self.compile(document, tables_dir: nil, lint: :inline, portable: false, # rubocop:disable Metrics/ParameterLists -- compile options
+                       metadata: :inline, strip_metadata: false, enforce_tests: true)
+        new(document, tables_dir, lint: lint, portable: portable,
+                                  metadata: metadata, strip_metadata: strip_metadata)
           .compile(enforce_tests: enforce_tests)
       end
 
@@ -61,6 +73,19 @@ module Parsanol
       # that region (sha256 hex is 64 chars — same width).
       BYTE_CHECKSUM_PLACEHOLDER = ("0" * 64).freeze
       BYTE_CHECKSUM_TRAILING = "\n"
+
+      # Strip the compile-time-only metadata fields from an envelope and
+      # re-derive the canonical checksum over the runtime payload
+      # (parsanol-ruby#640; mirrors parsanol-rs#1009 `strip_runtime`).
+      # Removed: `lint`, `source`, `docs`, `tests` plus the byte-tier
+      # `byte_checksum` (the bytes it attested no longer exist). Stripping
+      # is a representation change, not a grammar change: `semantics_hash`
+      # and `source_hash` are preserved verbatim. Returns a new envelope.
+      def self.strip_metadata(envelope)
+        stripped = envelope.except(*METADATA_FIELDS, "byte_checksum")
+        stripped["checksum"] = checksum(stripped) if envelope.key?("checksum")
+        stripped
+      end
 
       # Seal an envelope for writing: stamp the byte-level checksum over
       # the exact file bytes (the final serialization with a trailing
@@ -90,19 +115,34 @@ module Parsanol
         "sha256:#{Digest::SHA256.hexdigest(JSON.generate(canonicalize(payload)))}"
       end
 
+      # The sealed sidecar text for a compile whose compile-time metadata
+      # was kept out of the runtime artifact (parsanol-ruby#640): the same
+      # `<id>.meta.json` object as lint_meta_json, extended with every
+      # omitted field present in +metadata+ (lint/source/docs/tests).
+      # Sorted-key JSON plus a trailing newline; artifact_checksum binds
+      # the sidecar to the exact runtime artifact it describes. The Rust
+      # strip_metadata_with_lint_sidecar (parsanol-rs#1009) emits the
+      # lint-only form (artifact_checksum, kind, lint, schema_version);
+      # consumers read the optional members leniently.
+      def self.metadata_sidecar_json(envelope, metadata)
+        payload = {
+          "kind" => LINT_META_KIND,
+          "schema_version" => SCHEMA_VERSION,
+          "artifact_checksum" => envelope["checksum"],
+        }
+        METADATA_FIELDS.each do |field|
+          payload[field] = metadata[field] if metadata.key?(field)
+        end
+        "#{JSON.generate(canonicalize(payload))}\n"
+      end
+
       # The sealed sidecar text for a compile whose lint payload was
       # kept out of the envelope (lint: :omit, semalume/grammars#35):
       # deterministic sorted-key JSON plus a trailing newline.
       # artifact_checksum binds the sidecar to the exact envelope it
       # describes.
       def self.lint_meta_json(envelope, lint_meta)
-        payload = {
-          "kind" => LINT_META_KIND,
-          "schema_version" => SCHEMA_VERSION,
-          "artifact_checksum" => envelope["checksum"],
-          "lint" => lint_meta,
-        }
-        "#{JSON.generate(canonicalize(payload))}\n"
+        metadata_sidecar_json(envelope, { "lint" => lint_meta })
       end
 
       def self.canonicalize(obj)
@@ -117,10 +157,18 @@ module Parsanol
       # resync walks the rule graph to find the spine body).
       attr_reader :document
 
-      def initialize(document, tables_dir, bindings: nil, lint: :inline, portable: false)
+      def initialize(document, tables_dir, bindings: nil, lint: :inline, portable: false, # rubocop:disable Metrics/ParameterLists -- compile options
+                     metadata: :inline, strip_metadata: false)
         unless LINT_MODES.include?(lint)
           raise ArgumentError, "lint must be one of #{LINT_MODES.inspect} (got #{lint.inspect})"
         end
+
+        metadata = :strip if strip_metadata
+        unless METADATA_MODES.include?(metadata)
+          raise ArgumentError,
+                "metadata must be one of #{METADATA_MODES.inspect} (got #{metadata.inspect})"
+        end
+        metadata = :strip if metadata == :omit
 
         @document = document
         @tables_dir = tables_dir
@@ -134,6 +182,7 @@ module Parsanol
         # Host-runtime compilation (the default, for backward
         # compatibility) marks its artifacts `host_only`.
         @portable = portable
+        @metadata = metadata
         @atom_cache = {}
         @first_cache = {}.compare_by_identity
         @ref_stack = []
@@ -295,15 +344,35 @@ module Parsanol
           "tests_failures" => failures.size,
           "self_test" => enforce_tests && Native.available?,
         }
-        envelope["checksum"] = Compiler.checksum(envelope)
+        if @metadata == :strip
+          # parsanol-ruby#640: the runtime artifact ships without the
+          # compile-time metadata fields; the checksum is re-derived over
+          # the stripped payload and semantics_hash is kept verbatim
+          # (it was computed over the full payload, like the unstripped
+          # bake — same contract as parsanol-rs#1009's strip_runtime).
+          envelope = Compiler.strip_metadata(envelope)
+        else
+          envelope["checksum"] = Compiler.checksum(envelope)
+        end
 
-        Result.new(@atom_cache, @warnings, envelope, lint_meta)
+        Result.new(@atom_cache, @warnings, envelope, lint_meta, metadata_meta)
       end
 
       # The envelope-carried lint payload, kept on the Result in both
       # modes so a `lint: :omit` compile can seal it as a sidecar.
       def lint_meta
         @lint_meta ||= { "order_warnings" => @envelope_warnings.to_a.map(&:to_s).uniq }
+      end
+
+      # Every compile-time metadata field, kept on the Result in all
+      # modes so a `metadata: :strip` compile can seal the full sidecar.
+      def metadata_meta
+        @metadata_meta ||= {
+          "lint" => lint_meta,
+          "source" => @document.source,
+          "docs" => @document.docs,
+          "tests" => tests_envelope,
+        }
       end
 
       # Bake-time self-test (parsanol-ruby#223): replay the grammar's
@@ -1985,17 +2054,7 @@ module Parsanol
           end,
           "render" => @document.render,
           "derive" => @document.derive,
-          "tests" => @document.tests.map do |test|
-            {
-              # Baked explicitly: JSON object key order is not preserved by
-              # every engine, so consumers cannot rederive the author's
-              # default entry from the entries map.
-              "entry" => test.entry || (@document.own_entries.first if @document.own_entries.size == 1),
-              "kind" => test.kind.to_s,
-              "input" => test.input,
-              "expect" => normalize_expect(test.expect),
-            }
-          end,
+          "tests" => tests_envelope,
           "docs" => @document.docs,
           "source" => @document.source,
           # Freshness (parsanol-ruby#209): what the artifact was compiled
@@ -2018,8 +2077,11 @@ module Parsanol
         # spans, the only edition.
         # semalume/grammars#35: the lint payload is compile-time only;
         # :omit keeps it off the runtime artifact (the caller seals it
-        # into <id>.parg.meta.json from Result#lint_meta).
-        envelope["lint"] = lint_meta if @lint == :inline
+        # into <id>.parg.meta.json from Result#lint_meta). In a
+        # metadata: :strip compile the payload is included here so
+        # semantics_hash matches the unstripped bake, then stripped with
+        # the other metadata fields in #compile.
+        envelope["lint"] = lint_meta if @lint == :inline || @metadata == :strip
         envelope["edition"] = 2
         if @document.skip_declaration
           # parsanol-ruby#134: declared trivia rule. Injection is baked
@@ -2055,6 +2117,21 @@ module Parsanol
         envelope["semantics_hash"] = Compiler.semantics_hash(envelope)
         envelope["checksum"] = Compiler.checksum(envelope)
         envelope
+      end
+
+      # The baked inline-test list: explicit entry, kind, input, expect.
+      def tests_envelope
+        @document.tests.map do |test|
+          {
+            # Baked explicitly: JSON object key order is not preserved by
+            # every engine, so consumers cannot rederive the author's
+            # default entry from the entries map.
+            "entry" => test.entry || (@document.own_entries.first if @document.own_entries.size == 1),
+            "kind" => test.kind.to_s,
+            "input" => test.input,
+            "expect" => normalize_expect(test.expect),
+          }
+        end
       end
 
       def entry_envelope(rule)
