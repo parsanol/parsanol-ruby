@@ -821,8 +821,13 @@ module Parsanol
               walk.call(document.rules[name]) if document.rules.key?(name)
             when :alt, :seq then node.a.each { |child| walk.call(child) }
             when :cap, :pred then walk.call(node.b)
-            when :state_push then walk.call(node.b) if node.b.is_a?(Node)
-            when :rep, :opt then walk.call(node.a)
+            when :state_push, :set then walk.call(node.b) if node.b.is_a?(Node)
+            when :state_scope, :rep, :opt then walk.call(node.a)
+            when :switch
+              node.b.each do |pair|
+                rule = pair[1]
+                walk.call(document.rules[rule]) if document.rules.key?(rule)
+              end
             end
           end
           document.entries.each_value do |root|
@@ -911,11 +916,11 @@ module Parsanol
             node.a.each { |child| collect_captures(child, document, captures, seen, follow_refs: follow_refs) }
           when :pred
             collect_captures(node.b, document, captures, seen, follow_refs: follow_refs)
-          when :state_push
+          when :state_push, :set
             if node.b.is_a?(Node)
               collect_captures(node.b, document, captures, seen, follow_refs: follow_refs)
             end
-          when :rep, :opt
+          when :state_scope, :rep, :opt
             collect_captures(node.a, document, captures, seen, follow_refs: follow_refs)
           end
         end
@@ -1013,12 +1018,12 @@ module Parsanol
             node.a.each { |child| walk(child, seen, under_rep: under_rep, inside: inside) }
           when :pred
             walk(node.b, seen, under_rep: under_rep, inside: inside)
-          when :state_push
+          when :state_push, :set
             walk(node.b, seen, under_rep: under_rep, inside: inside) if node.b.is_a?(Node)
+          when :state_scope, :opt
+            walk(node.a, seen, under_rep: under_rep, inside: inside)
           when :rep
             walk(node.a, seen, under_rep: true, inside: inside)
-          when :opt
-            walk(node.a, seen, under_rep: under_rep, inside: inside)
           end
         end
       end
@@ -1054,9 +1059,9 @@ module Parsanol
             end
           children =
             case kind
-            when :rep, :opt then [node.a]
             when :pred, :cap then [node.b]
-            when :state_push then node.b.is_a?(Node) ? [node.b] : []
+            when :state_push, :set then node.b.is_a?(Node) ? [node.b] : []
+            when :rep, :opt, :state_scope then [node.a]
             when :seq, :alt then node.a
             else []
             end
@@ -1116,10 +1121,12 @@ module Parsanol
             node.a.each { |child| collect_refs(child, document, seen, counts) }
           when :cap, :pred
             collect_refs(node.b, document, seen, counts)
-          when :state_push
+          when :state_push, :set
             collect_refs(node.b, document, seen, counts) if node.b.is_a?(Node)
-          when :rep, :opt
+          when :state_scope, :rep, :opt
             collect_refs(node.a, document, seen, counts)
+          when :switch
+            node.b.each { |pair| counts[pair[1]] += 1 }
           end
         end
       end

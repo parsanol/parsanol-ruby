@@ -17,6 +17,7 @@ RSpec.describe "PARG StateSwitch arm targets (#1001)" do
   let(:grammar) do
     <<~G
       grammar Sw version "1.0.0" edition "v2" {
+        state mode: string
         a = ( "a" ) as tok_a
         picker = switch mode { "x" -> a }
         document = ( set mode = "x" ) picker
@@ -54,6 +55,7 @@ RSpec.describe "PARG StateSwitch arm targets (#1001)" do
   it "routes a capture-bearing default arm through default_target" do
     art, envelope = compile(<<~G)
       grammar SwD version "1.0.0" edition "v2" {
+        state mode: string
         a = ( "b" ) as tok_b
         other = ( "z" ) as tok_z
         picker = switch mode { "x" -> other _ -> a }

@@ -66,19 +66,30 @@ module Parsanol
       def try(source, context, consume_all)
         components = @parslets
         count = components.size
+        mark = context.captures.checkpoint
 
         # Dispatch based on size for optimization
-        case count
-        when 1
-          match_single(components[0], source, context, consume_all)
-        when 2
-          match_pair(components[0], components[1], source, context, consume_all)
-        when 3
-          match_triple(components[0], components[1], components[2], source,
-                       context, consume_all)
+        outcome =
+          case count
+          when 1
+            match_single(components[0], source, context, consume_all)
+          when 2
+            match_pair(components[0], components[1], source, context, consume_all)
+          when 3
+            match_triple(components[0], components[1], components[2], source,
+                         context, consume_all)
+          else
+            match_general(components, source, context, consume_all)
+          end
+        if outcome[0]
+          context.captures.commit(mark)
         else
-          match_general(components, source, context, consume_all)
+          context.captures.rollback(mark)
         end
+        outcome
+      rescue StandardError
+        context.captures.rollback(mark)
+        raise
       end
 
       precedence SEQUENCE

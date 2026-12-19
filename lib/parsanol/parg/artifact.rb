@@ -1052,7 +1052,7 @@ module Parsanol
       def root_atom(entry_name)
         rule = entry(entry_name).fetch("root")
         @compiled ||= {}
-        @compiled[rule] ||= compiler.atom_for(rule)
+        @compiled[rule] ||= compiler.entry_root_atom(rule)
       end
 
       # Whether this artifact was loaded from packed bytes (format v2).

@@ -24,7 +24,19 @@ module Parsanol
 
     # Raised when a parsed document is semantically invalid: left recursion,
     # unknown rule references, shadowed alternatives, missing tables.
-    class CompileError < Error; end
+    #
+    # `diagnostics` carries the structured findings when the error was
+    # raised from a validated pass (state-schema validation, #644):
+    # an array of hashes with :rule, :line, :column and :message keys
+    # (line/column 1-based; rule may be nil for grammar-level findings).
+    class CompileError < Error
+      attr_reader :diagnostics
+
+      def initialize(message = nil, diagnostics: nil)
+        super(message)
+        @diagnostics = diagnostics
+      end
+    end
 
     # Raised when an artifact envelope is corrupt or its checksum mismatches.
     class ArtifactError < Error; end

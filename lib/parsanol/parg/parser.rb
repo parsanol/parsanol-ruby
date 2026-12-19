@@ -44,6 +44,7 @@ module Parsanol
       def parse
         document = Document.new
         document.source = @source_text
+        @document = document
         skip_newlines
         until eof?
           take_doc_comments
@@ -390,13 +391,12 @@ module Parsanol
           end
           if peek&.type == :ident && STATE_KEYWORDS.include?(peek.value)
             keyword = advance.value
-            slot = ident.value
             if keyword == "custom"
+              slot = ident.value
               punct("=")
               document.customs[slot] = unquote(expect(:str).value)
             else
-              punct(":")
-              document.states[slot] = ident.value
+              parse_state_declaration(document)
             end
             skip_newlines
             next
@@ -710,38 +710,53 @@ module Parsanol
       def parse_ident(token)
         case token.value
         when "state"
-          Node.new(:state_match, ident.value)
+          # `state { expr }` is a scoped state block (#644): the inner
+          # writes are kept inside a frame and discarded at scope exit
+          # (success or failure). `state slot[.key]` is the verbatim
+          # match of the slot's current value.
+          if peek&.type == :punct && peek.value == "{"
+            advance
+            inner = parse_choice
+            punct("}")
+            record_node_offset(Node.new(:state_scope, inner), token.offset)
+          else
+            slot, key = parse_slot_ref
+            record_node_offset(Node.new(:state_match, slot, key), token.offset)
+          end
         when "set"
-          slot = ident.value
+          slot, key = parse_slot_ref
           punct("=")
           # A string writes the literal; a bare name copies the matched
           # text of a capture (the block-delimiter pattern: set the slot
           # from what the opening delimiter matched).
           value = parse_state_value
-          Node.new(:set, slot, value)
+          record_node_offset(Node.new(:set, slot, value, key), token.offset)
         when "push"
           slot = ident.value
           punct("=")
           # Same two forms as set, appending onto the slot's stack/queue.
           value = parse_state_value
-          Node.new(:state_push, slot, value)
+          record_node_offset(Node.new(:state_push, slot, value), token.offset)
         when "pop"
-          Node.new(:state_pop, ident.value)
+          record_node_offset(Node.new(:state_pop, ident.value), token.offset)
         when "peek"
-          Node.new(:state_peek, ident.value)
+          record_node_offset(Node.new(:state_peek, ident.value), token.offset)
         when "shift"
-          Node.new(:state_shift, ident.value)
+          record_node_offset(Node.new(:state_shift, ident.value), token.offset)
         when "inc"
-          Node.new(:state_inc, ident.value)
+          record_node_offset(Node.new(:state_inc, ident.value), token.offset)
         when "dec"
-          Node.new(:state_dec, ident.value)
+          record_node_offset(Node.new(:state_dec, ident.value), token.offset)
         when "count"
           slot = ident.value
           punct("=")
           negative = peek&.type == :punct && peek.value == "-"
           advance if negative
           number = expect(:num).value.to_i
-          Node.new(:state_count, slot, negative ? -number : number)
+          record_node_offset(
+            Node.new(:state_count, slot, negative ? -number : number),
+            token.offset,
+          )
         when "copy"
           if state_op_shape?(:copy)
             src = ident.value
@@ -749,39 +764,21 @@ module Parsanol
             raise ParseError, "expected \"->\", got #{arrow&.type}:#{arrow&.value}" unless arrow&.value == "->"
 
             dst = ident.value
-            Node.new(:state_copy, src, dst)
+            record_node_offset(Node.new(:state_copy, src, dst), token.offset)
           else
             identifier_ref(token)
           end
         when "eq"
           if state_op_shape?(:eq)
-            slot = ident.value
+            slot, key = parse_slot_ref
             punct("=")
             value = unquote(expect(:str).value)
-            Node.new(:state_eq, slot, value)
+            record_node_offset(Node.new(:state_eq, slot, value, key), token.offset)
           else
             identifier_ref(token)
           end
         when "switch"
-          slot = ident.value
-          punct("{")
-          skip_newlines
-          arms = []
-          until peek&.type == :punct && peek.value == "}"
-            match = if peek&.type == :ident && peek.value == "_"
-                      advance
-                      :default
-                    else
-                      unquote(expect(:str).value)
-                    end
-            arrow = advance
-            raise ParseError, "expected \"->\", got #{arrow&.type}:#{arrow&.value}" unless arrow&.value == "->"
-
-            arms << [match, ident.value]
-            skip_newlines
-          end
-          punct("}")
-          Node.new(:switch, slot, arms)
+          parse_switch(token)
         when "until"
           # QoL: any-until terminal — (*( !terminal any_char )), the
           # idiomatic "consume everything up to the delimiter" run.
@@ -813,13 +810,149 @@ module Parsanol
         end
       end
 
+      def record_node_offset(node, offset)
+        @document.node_offsets[node] = offset if @document && offset
+        node
+      end
+
+      # `<slot>` or `<slot>.<key>` — a map slot's entry path (#644).
+      def parse_slot_ref
+        slot = ident.value
+        key = nil
+        if peek&.type == :punct && peek.value == "."
+          advance
+          key = ident.value
+        end
+        [slot, key]
+      end
+
+      def parse_switch(token)
+        slot, key = parse_slot_ref
+        punct("{")
+        skip_newlines
+        arms = []
+        arm_offsets = []
+        until peek&.type == :punct && peek.value == "}"
+          arm_offset = peek&.offset
+          matcher = parse_switch_matcher
+          arrow = advance
+          unless arrow&.value == "->"
+            raise ParseError,
+                  "expected \"->\", got #{arrow ? "#{arrow.type}:#{arrow.value}" : 'EOF'}"
+          end
+
+          rule_token = ident
+          arms << [matcher, rule_token.value]
+          arm_offsets << arm_offset
+          skip_newlines
+        end
+        punct("}")
+        node = record_node_offset(Node.new(:switch, slot, arms, key), token.offset)
+        @document.switch_arm_offsets[node] = arm_offsets if @document
+        node
+      end
+
+      def parse_switch_matcher
+        token = peek
+        if token&.type == :ident && token.value == "_"
+          advance
+          return :default
+        end
+        if token&.type == :str
+          advance
+          return unquote(token.value)
+        end
+        op = switch_operator
+        if op
+          kind, value = parse_switch_operand
+          return [:cond, op, kind, value]
+        end
+        raise ParseError.new(
+          "expected a switch arm (\"value\", a comparison condition, or _), " \
+          "got #{token ? "#{token.type}:#{token.value.inspect}" : 'EOF'}",
+          token&.offset,
+        )
+      end
+
+      # Comparison operators: == (or =), !=, <, <=, >, >=. The lexer
+      # emits single characters; two-character operators are assembled
+      # here.
+      def switch_operator
+        token = peek
+        return nil unless token&.type == :punct
+
+        nxt = @tokens[@pos + 1]
+        case token.value
+        when "="
+          advance
+          advance if nxt&.type == :punct && nxt.value == "="
+          "eq"
+        when "!"
+          return nil unless nxt&.type == :punct && nxt.value == "="
+
+          advance
+          advance
+          "ne"
+        when "<"
+          advance
+          if nxt&.type == :punct && nxt.value == "="
+            advance
+            "le"
+          else
+            "lt"
+          end
+        when ">"
+          advance
+          if nxt&.type == :punct && nxt.value == "="
+            advance
+            "ge"
+          else
+            "gt"
+          end
+        end
+      end
+
+      def parse_switch_operand
+        token = peek
+        case token&.type
+        when :str
+          advance
+          [:text, unquote(token.value)]
+        when :num
+          advance
+          [:int, token.value.to_i]
+        when :punct
+          if token.value == "-"
+            advance
+            [:int, -expect(:num).value.to_i]
+          else
+            raise ParseError.new(
+              "expected a switch condition operand (string, integer, or slot name), " \
+              "got #{token.type}:#{token.value.inspect}",
+              token.offset,
+            )
+          end
+        when :ident
+          advance
+          [:slot, token.value]
+        else
+          raise ParseError.new(
+            "expected a switch condition operand (string, integer, or slot name)",
+            token&.offset,
+          )
+        end
+      end
+
       # A state-op keyword used as a plain rule name (`eq = "="`, `eq / colon`)
       # stays a rule reference: only the full operator shape is the keyword.
       def state_op_shape?(kind)
         nxt = peek
-        after = @tokens[@pos + 1]
         return false unless nxt&.type == :ident
 
+        after = @tokens[@pos + 1]
+        if kind == :eq && after&.type == :punct && after.value == "."
+          after = @tokens[@pos + 3]
+        end
         kind == :eq ? after&.type == :punct && after&.value == "=" : after&.value == "->"
       end
 
@@ -1017,6 +1150,143 @@ module Parsanol
 
       def describe_token(token)
         token ? "#{token.type}:#{token.value.inspect}" : "EOF"
+      end
+
+      # `state <slot>: <type> [= <default>]` (#644): a typed state-slot
+      # declaration with an optional initial value. The raw type
+      # spelling stays in Document#states (the envelope's historical
+      # shape); the canonical kind drives compile-time validation.
+      def parse_state_declaration(document)
+        slot_token = ident
+        slot = slot_token.value
+        if document.states.key?(slot)
+          raise ParseError.new(
+            "duplicate state declaration for #{slot.inspect} (#{position_note(slot_token.offset)})",
+            slot_token.offset,
+          )
+        end
+        punct(":")
+        type_token = ident
+        type = type_token.value
+        kind = Document::STATE_KINDS[type]
+        unless kind
+          raise ParseError.new(
+            "unknown state slot type #{type.inspect} for #{slot.inspect} " \
+            "(use string, stack, counter, or map; #{position_note(type_token.offset)})",
+            type_token.offset,
+          )
+        end
+        document.states[slot] = type
+        return unless peek&.type == :punct && peek.value == "="
+
+        advance
+        document.state_defaults[slot] = parse_state_default(kind, slot)
+      end
+
+      def parse_state_default(kind, slot)
+        case kind
+        when :string
+          token = peek
+          unless token&.type == :str
+            raise ParseError.new(
+              "state #{slot.inspect}: string default must be a quoted string " \
+              "(#{position_note(token&.offset)})",
+              token&.offset,
+            )
+          end
+
+          unquote(advance.value)
+        when :counter
+          parse_state_int(slot)
+        when :stack
+          parse_state_stack_default(slot)
+        when :map
+          parse_state_map_default(slot)
+        end
+      end
+
+      def parse_state_int(slot)
+        negative = false
+        if peek&.type == :punct && peek.value == "-"
+          advance
+          negative = true
+        end
+        token = peek
+        unless token&.type == :num
+          raise ParseError.new(
+            "state #{slot.inspect}: counter default must be an integer " \
+            "(#{position_note(token&.offset)})",
+            token&.offset,
+          )
+        end
+        advance
+        value = token.value.to_i
+        negative ? -value : value
+      end
+
+      def parse_state_stack_default(slot)
+        punct("[")
+        skip_newlines
+        values = []
+        until peek&.type == :punct && peek.value == "]"
+          token = peek
+          unless token&.type == :str
+            raise ParseError.new(
+              "state #{slot.inspect}: stack default entries must be quoted strings " \
+              "(#{position_note(token&.offset)})",
+              token&.offset,
+            )
+          end
+          values << unquote(advance.value)
+          skip_newlines
+          advance if peek&.type == :punct && peek.value == ","
+          skip_newlines
+        end
+        punct("]")
+        values
+      end
+
+      def parse_state_map_default(slot)
+        punct("{")
+        skip_newlines
+        entries = {}
+        until peek&.type == :punct && peek.value == "}"
+          key_token = peek
+          unless key_token&.type == :str
+            raise ParseError.new(
+              "state #{slot.inspect}: map default keys must be quoted strings " \
+              "(#{position_note(key_token&.offset)})",
+              key_token&.offset,
+            )
+          end
+          key = unquote(advance.value)
+          punct(":")
+          value_token = peek
+          unless value_token&.type == :str
+            raise ParseError.new(
+              "state #{slot.inspect}: map default values must be quoted strings " \
+              "(#{position_note(value_token&.offset)})",
+              value_token&.offset,
+            )
+          end
+          entries[key] = unquote(advance.value)
+          skip_newlines
+          advance if peek&.type == :punct && peek.value == ","
+          skip_newlines
+        end
+        punct("}")
+        entries
+      end
+
+      def position_note(offset)
+        return "offset unknown" if offset.nil?
+
+        text = @source_text.to_s
+        before = text[0, offset]
+        line = before.count("\n") + 1
+        last = before.rindex("\n")
+        column = last ? offset - last : offset + 1
+        "line #{line}, column #{column}"
       end
 
       def parse_entry(document)

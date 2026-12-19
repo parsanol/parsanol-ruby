@@ -74,6 +74,20 @@ module Parsanol
       # @param consume_all [Boolean] require full consumption
       # @return [Array(Boolean, Object)] result
       def try(source, context, consume_all)
+        mark = context.captures.checkpoint
+        outcome = try_repetition(source, context, consume_all)
+        if outcome[0]
+          context.captures.commit(mark)
+        else
+          context.captures.rollback(mark)
+        end
+        outcome
+      rescue StandardError
+        context.captures.rollback(mark)
+        raise
+      end
+
+      def try_repetition(source, context, consume_all)
         return try_compatible(source, context, consume_all) if context.parslet_compatible?
 
         # Check for tree memoization support
@@ -95,6 +109,23 @@ module Parsanol
 
         # General case
         try_general(source, context, consume_all)
+      end
+
+      # One repetition iteration under its own rollback checkpoint
+      # (#644): a failed iteration's state/capture writes are discarded
+      # before the next attempt (or after the repetition stops).
+      def apply_repetition_body(parslet, source, context, consume_all)
+        mark = context.captures.checkpoint
+        success, value = parslet.apply(source, context, consume_all)
+        if success
+          context.captures.commit(mark)
+        else
+          context.captures.rollback(mark)
+        end
+        [success, value]
+      rescue StandardError
+        context.captures.rollback(mark)
+        raise
       end
 
       precedence REPETITION
@@ -131,7 +162,7 @@ module Parsanol
         failure = nil
         loop do
           previous = source.bytepos
-          success, value = @parslet.apply(source, context, false)
+          success, value = apply_repetition_body(@parslet, source, context, false)
           unless success
             failure = value
             source.bytepos = previous
@@ -154,7 +185,7 @@ module Parsanol
 
       # Optional match (0 or 1)
       def try_maybe(source, context, _consume_all)
-        success, value = @parslet.apply(source, context, false)
+        success, value = apply_repetition_body(@parslet, source, context, false)
         return ok([@result_tag, value]) if success
 
         ok(@result_tag == :repetition ? Parsanol::Atoms::Base::REP_TAG : [@result_tag])
@@ -173,39 +204,39 @@ module Parsanol
       end
 
       def single_match(source, context, consume_all)
-        success, value = @parslet.apply(source, context, consume_all)
+        success, value = apply_repetition_body(@parslet, source, context, consume_all)
         return ok([@result_tag, value]) if success
 
         context.err_at(self, source, min_error, source.bytepos, [value])
       end
 
       def double_match(source, context, consume_all)
-        success, v1 = @parslet.apply(source, context, false)
+        success, v1 = apply_repetition_body(@parslet, source, context, false)
         unless success
           return context.err_at(self, source, min_error, source.bytepos,
                                 [v1])
         end
 
-        success, v2 = @parslet.apply(source, context, consume_all)
+        success, v2 = apply_repetition_body(@parslet, source, context, consume_all)
         return ok([@result_tag, v1, v2]) if success
 
         context.err_at(self, source, min_error, source.bytepos, [v2])
       end
 
       def triple_match(source, context, consume_all)
-        success, v1 = @parslet.apply(source, context, false)
+        success, v1 = apply_repetition_body(@parslet, source, context, false)
         unless success
           return context.err_at(self, source, min_error, source.bytepos,
                                 [v1])
         end
 
-        success, v2 = @parslet.apply(source, context, false)
+        success, v2 = apply_repetition_body(@parslet, source, context, false)
         unless success
           return context.err_at(self, source, min_error, source.bytepos,
                                 [v2])
         end
 
-        success, v3 = @parslet.apply(source, context, consume_all)
+        success, v3 = apply_repetition_body(@parslet, source, context, consume_all)
         return ok([@result_tag, v1, v2, v3]) if success
 
         context.err_at(self, source, min_error, source.bytepos, [v3])
@@ -224,7 +255,7 @@ module Parsanol
 
         loop do
           iteration_start = source.bytepos
-          success, value = @parslet.apply(source, context, false)
+          success, value = apply_repetition_body(@parslet, source, context, false)
 
           unless success
             last_failure = value
@@ -316,7 +347,7 @@ module Parsanol
 
         loop do
           iteration_start = source.bytepos
-          success, value = @parslet.apply(source, context, false)
+          success, value = apply_repetition_body(@parslet, source, context, false)
 
           unless success
             last_failure = value

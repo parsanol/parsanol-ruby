@@ -81,11 +81,11 @@ module Parsanol
         expected = lookup(context, @slot)
         return [false, nil] if expected.nil?
 
-        actual = source.peek(expected.length)
+        bytes = expected.bytesize
+        actual = source.peek(bytes)
         return [false, nil] if actual != expected
 
-        source.bytepos += expected.length
-        [true, actual]
+        [true, source.consume_bytes(bytes)]
       end
 
       def to_s_inner(_prec)
@@ -201,8 +201,7 @@ module Parsanol
           return context.err(self, source, "#{op_name}(#{@slot}) mismatch")
         end
 
-        source.bytepos += bytes
-        [true, actual]
+        [true, source.consume_bytes(bytes)]
       end
     end
 
@@ -412,6 +411,296 @@ module Parsanol
 
       def to_s_inner(_prec)
         "eq(#{@slot}=#{@value})"
+      end
+    end
+
+    # Map slot write (#644): `set slot.key = "literal"` or
+    # `set slot.key = ( expr )`. Stores the value under the key of a
+    # map slot (absent reads as the empty map). A slot of another kind
+    # fails the atom without mutating.
+    class StateMapSet < StateBase
+      def initialize(slot, key, value: nil, atom: nil)
+        super()
+        @slot = slot
+        @key = key.to_s
+        @value = value
+        @atom = atom
+      end
+
+      attr_reader :slot, :key, :value, :atom
+
+      def try(source, context, _consume_all)
+        mark_unsafe(context)
+        current = lookup(context, @slot)
+        map =
+          if current.nil?
+            {}
+          elsif current.is_a?(Hash)
+            current.dup
+          else
+            return context.err(self, source, "set(#{@slot}.#{@key}) on a non-map slot")
+          end
+
+        if @atom.nil?
+          map[@key] = @value
+          context.captures[@slot] = map
+          return [true, ""]
+        end
+
+        start = source.bytepos
+        outcome = @atom.apply(source, context, false)
+        return outcome unless outcome.first
+
+        span = source.input.byteslice(start, source.bytepos - start)
+        map[@key] = span
+        context.captures[@slot] = map
+        outcome
+      end
+
+      def to_s_inner(_prec)
+        "set #{@slot}.#{@key}=#{@value || '…'}"
+      end
+    end
+
+    # Map slot entry match (#644): `state slot.key` matches the stored
+    # map value verbatim at the position and consumes it.
+    class StateMapMatch < StateBase
+      def initialize(slot, key)
+        super()
+        @slot = slot
+        @key = key.to_s
+      end
+
+      attr_reader :slot, :key
+
+      def try(source, context, _consume_all)
+        mark_unsafe(context)
+        current = lookup(context, @slot)
+        return [false, nil] if current.nil?
+        unless current.is_a?(Hash)
+          return context.err(self, source, "state(#{@slot}.#{@key}) on a non-map slot")
+        end
+
+        expected = current[@key]
+        return context.err(self, source, "state(#{@slot}.#{@key}): unset key") if expected.nil?
+
+        bytes = expected.bytesize
+        actual = source.peek(bytes)
+        unless actual == expected
+          return context.err(self, source, "state(#{@slot}.#{@key}) mismatch")
+        end
+
+        [true, source.consume_bytes(bytes)]
+      end
+
+      def to_s_inner(_prec)
+        "state(#{@slot}.#{@key})"
+      end
+    end
+
+    # Map slot entry equality (#644): zero-width predicate that
+    # `slot.key` holds the literal text value.
+    class StateMapEq < StateBase
+      def initialize(slot, key, value)
+        super()
+        @slot = slot
+        @key = key.to_s
+        @value = value
+      end
+
+      attr_reader :slot, :key, :value
+
+      def try(source, context, _consume_all)
+        mark_unsafe(context)
+        current = lookup(context, @slot)
+        if current.nil?
+          return context.err(self, source, "eq(#{@slot}.#{@key}): unset map slot")
+        end
+        unless current.is_a?(Hash)
+          return context.err(self, source, "eq(#{@slot}.#{@key}) on a non-map slot")
+        end
+
+        actual = current[@key]
+        if actual.nil?
+          return context.err(self, source, "eq(#{@slot}.#{@key}): unset key")
+        end
+        unless actual == @value
+          return context.err(self, source,
+                             "eq(#{@slot}.#{@key})=#{@value.inspect} (was #{actual.inspect})")
+        end
+
+        [true, ""]
+      end
+
+      def to_s_inner(_prec)
+        "eq(#{@slot}.#{@key}=#{@value})"
+      end
+    end
+
+    # Conditional state switch (#644): ordered condition arms evaluated
+    # against the slot value (or a map entry when `key` is present).
+    #
+    # Each arm is a Hash: `op` (eq/ne/lt/le/gt/ge), `kind` (:text,
+    # :int, or :slot), `value` (literal text/integer or the other slot
+    # name), and `rule`. The first matching arm dispatches to its rule;
+    # `default` is used when none matches; otherwise the atom fails.
+    class StateSwitchCond < StateBase
+      def initialize(slot, key, arms, default, resolver)
+        super()
+        @slot = slot
+        @key = key
+        @arms = arms
+        @default = default
+        @resolver = resolver
+      end
+
+      attr_reader :slot, :key, :arms, :default
+
+      def resolve(rule_name)
+        @resolver.call(rule_name)
+      end
+
+      def try(source, context, consume_all)
+        mark_unsafe(context)
+        base = switch_base(context)
+        return context.err(self, source, base[1]) if base[0] == :invalid
+
+        selected = @arms.find { |arm| arm_matches?(context, base, arm) }
+        rule_name = selected ? selected[:rule] : @default
+        if rule_name.nil?
+          target = @key ? "#{@slot}.#{@key}" : @slot
+          return context.err(self, source, "switch(#{target}): no matching arm")
+        end
+
+        @resolver.call(rule_name).apply(source, context, consume_all)
+      end
+
+      def to_s_inner(_prec)
+        target = @key ? "#{@slot}.#{@key}" : @slot
+        "switch(#{target})"
+      end
+
+      private
+
+      # [:text, value] / [:int, value] / [:absent, nil] / [:invalid, msg]
+      def switch_base(context)
+        current = lookup(context, @slot)
+        if @key
+          return [:absent, nil] if current.nil?
+          unless current.is_a?(Hash)
+            return [:invalid, "switch(#{@slot}.#{@key}) on a non-map slot"]
+          end
+
+          value = current[@key]
+          return [:absent, nil] if value.nil?
+
+          return [:text, value]
+        end
+        case current
+        when nil then [:absent, nil]
+        when String then [:text, current]
+        when Integer then [:int, current]
+        else [:invalid, "switch(#{@slot}) on a non-scalar slot"]
+        end
+      end
+
+      def arm_matches?(context, base, arm)
+        operand = arm_operand(context, base, arm)
+        return false if operand == :skip
+
+        condition_holds?(arm[:op], operand[0], operand[1])
+      end
+
+      # Resolves the arm's left (the slot) and right (operand) values in
+      # a common value space, or :skip when the kinds cannot match.
+      def arm_operand(context, base, arm)
+        case arm[:kind]
+        when :text
+          return :skip unless base[0] == :text
+
+          [base[1], arm[:value]]
+        when :int
+          base_value =
+            case base[0]
+            when :int then base[1]
+            when :absent then 0
+            else return :skip
+            end
+          [base_value, arm[:value]]
+        when :slot
+          other =
+            case (raw = lookup(context, arm[:value].to_sym))
+            when Integer then [:int, raw]
+            when String then [:text, raw]
+            else return :skip
+            end
+          base =
+            if base[0] == :absent
+              return :skip unless other[0] == :int
+
+              [:int, 0]
+            else
+              base
+            end
+          return :skip unless base[0] == other[0]
+
+          [base[1], other[1]]
+        else
+          :skip
+        end
+      end
+
+      def condition_holds?(operator, left, right)
+        case operator
+        when "eq" then left == right
+        when "ne" then left != right
+        when "lt" then comparable?(left, right) && left < right
+        when "le" then comparable?(left, right) && left <= right
+        when "gt" then comparable?(left, right) && left > right
+        when "ge" then comparable?(left, right) && left >= right
+        else false
+        end
+      end
+
+      def comparable?(left, right)
+        left.is_a?(Integer) && right.is_a?(Integer)
+      end
+    end
+
+    # Seeds declared state-slot defaults (#644): the entry-root wrapper
+    # installs each default into the fresh parse's capture store, then
+    # delegates to the entry's root atom. One wrapper per entry keeps
+    # defaults per-parse (no state survives across parses) and lets
+    # older engines reject the unknown atom loudly instead of silently
+    # ignoring the declared initial values.
+    class StateSeed < StateBase
+      def initialize(atom, defaults)
+        super()
+        @atom = atom
+        @defaults = defaults
+      end
+
+      attr_reader :atom, :defaults
+
+      def try(source, context, consume_all)
+        mark_unsafe(context)
+        @defaults.each do |slot, value|
+          context.captures[slot.to_sym] = seed_copy(value)
+        end
+        @atom.apply(source, context, consume_all)
+      end
+
+      def to_s_inner(_prec)
+        "seed(#{@defaults.keys.join(', ')})"
+      end
+
+      private
+
+      def seed_copy(value)
+        case value
+        when Array, Hash then value.dup
+        else value
+        end
       end
     end
 

@@ -57,6 +57,21 @@ module Parsanol
         @bindings.key?(key) || (@parent_frame&.key?(key) || false)
       end
 
+      # Whether this frame itself binds the key (no parent walk).
+      def local_key?(key)
+        @bindings.key?(key)
+      end
+
+      # The value bound in this frame only (no parent walk).
+      def fetch_local(key)
+        @bindings[key]
+      end
+
+      # Removes a binding from this frame.
+      def delete(key)
+        @bindings.delete(key)
+      end
+
       # Stores a value in the current frame.
       #
       # @param key [Symbol] the variable name
@@ -73,6 +88,15 @@ module Parsanol
     # Creates a new scope with an empty root frame.
     def initialize
       @active_frame = Frame.new
+      # Undo log for backtracking rollback (#644): entries are
+      # [frame, key, had_local_previous, previous_value], recorded only
+      # while a checkpoint is open. The log grows only inside
+      # speculative branches (alternative/sequence/repetition
+      # checkpoints) and clears when the outermost checkpoint settles,
+      # so a committed parse path stores nothing.
+      @log = []
+      @frame_marks = []
+      @checkpoints = 0
     end
 
     # Retrieves a value from the current scope chain.
@@ -106,6 +130,12 @@ module Parsanol
     # @param key [Symbol] the variable name
     # @param value [Object] the value to bind
     def []=(key, value)
+      if @checkpoints.positive?
+        frame = @active_frame
+        had = frame.local_key?(key)
+        previous = had ? frame.fetch_local(key) : nil
+        @log << [frame, key, had, previous]
+      end
       @active_frame.store(key, value)
     end
 
@@ -113,14 +143,52 @@ module Parsanol
     #
     # @return [void]
     def push
+      @frame_marks << @log.length
       @active_frame = Frame.new(@active_frame)
     end
 
-    # Returns to the parent scope frame.
+    # Returns to the parent scope frame, discarding everything written
+    # inside it (including its undo-log entries).
     #
     # @return [void]
     def pop
+      mark = @frame_marks.pop
+      @log.slice!(mark..) if mark && @log.length > mark
       @active_frame = @active_frame.parent_frame
+    end
+
+    # Opens a rollback checkpoint; returns its opaque mark.
+    def checkpoint
+      @checkpoints += 1
+      @log.length
+    end
+
+    # Discards every write made since the checkpoint was opened and
+    # reverts shadowed values. Closes the checkpoint.
+    def rollback(mark)
+      while @log.length > mark
+        frame, key, had, previous = @log.pop
+        if had
+          frame.store(key, previous)
+        else
+          frame.delete(key)
+        end
+      end
+      settle_checkpoint
+    end
+
+    # Keeps every write made since the checkpoint was opened (they stay
+    # in the enclosing checkpoint's undo log, if any). Closes the
+    # checkpoint.
+    def commit(_mark = nil)
+      settle_checkpoint
+    end
+
+    private
+
+    def settle_checkpoint
+      @checkpoints -= 1 if @checkpoints.positive?
+      @log.clear if @checkpoints.zero?
     end
   end
 end

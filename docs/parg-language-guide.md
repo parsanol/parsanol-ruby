@@ -995,17 +995,49 @@ keyword.
 
 PARG carries per-parse mutable state slots alongside the grammar. Every state
 atom is data-only in the artifact and evaluates in both the Ruby interpreter
-and the Rust native engine. A declaration records the slot's intended kind
-(the kinds are not enforced statically — using an operation on a slot of
-another kind fails the parse at that position):
+and the Rust native engine. Slots are declared in the grammar header with a
+kind and an optional initial value (#644):
 
 ```
-state fence: string    # scalar text/verbatim slot (set / state / switch)
-state q: stack         # stack/queue slot (push / pop / peek / shift)
-state brace: counter   # integer counter slot (inc / dec / count)
+state fence: string = "```"         # scalar text slot (set / state / switch / eq)
+state mode: symbol                  # alias of string (text switching)
+state q: stack = ["a", "b"]         # stack/queue slot (push / pop / peek / shift)
+state brace: counter = 0            # integer counter slot (inc / dec / count)
+state env: map = {"k": "v"}         # map slot (slot.key access)
 ```
 
-### Scalar slots: `set`, `state`, `switch`
+The declared kinds are `string` (aliases `text` and `symbol`), `stack`,
+`counter`, and `map`. A default is seeded into the fresh capture state at the
+start of each parse (an entry-root `StateSeed` atom); defaults never leak
+across parses. Absent slots otherwise read as the counter value `0`, the empty
+stack, the empty map, or an unset scalar.
+
+### Compile-time validation
+
+The compiler validates every state program against the declarations and
+reports all findings together (with the enclosing rule and source
+line/column in the Ruby compiler; the error carries structured
+`diagnostics` `{rule, line, column, message}` entries):
+
+- **undeclared slot** — any state operation naming a slot without a
+  `state slot: type` declaration;
+- **wrong kind** — `set`/`state`/`switch`/`eq` on a non-text slot, `push`/
+  `pop`/`peek`/`shift` on a non-stack slot, `inc`/`dec`/`count` on a
+  non-counter slot, map operations on a non-map slot, and `copy` between
+  slots of different kinds;
+- **unreachable switch arms** — a duplicate literal arm, an arm after the
+  `_` default, a duplicate default, or an identical condition arm;
+- **condition mismatches** — an integer comparison on a text slot, a text
+  condition on a counter slot, comparing slots of different kinds, or a
+  condition naming an undeclared slot or unknown rule;
+- **malformed declarations** — duplicate `state` declarations, unknown slot
+  types, and default literals whose shape does not match the slot kind are
+  parse errors with their source position.
+
+Every diagnostic is compile-time: the malformed program never reaches an
+engine.
+
+### Defaults and scalar slots: `set`, `state`, `switch`
 
 - `set slot = "literal"` writes a literal value (always succeeds, consumes
   nothing). `set slot = ( expr )` matches `expr` at the position and stores
@@ -1018,17 +1050,44 @@ state brace: counter   # integer counter slot (inc / dec / count)
   arm or default fails). Arm targets resolve in every runtime, including
   capture-bearing rules (which are never Named-wrapped).
 
+### Conditional switches
+
+A `switch` may use comparison arms instead of literal values. Arms are
+evaluated in declaration order; the first match wins, then the `_` default:
+
+```
+switch count {
+  < 0  -> negative
+  >= 5 -> large
+  == 2 -> exact
+  _    -> other
+}
+```
+
+- Counter slots support `==`, `!=`, `<`, `<=`, `>`, `>=` against integer
+  literals: `< 0`, `>= 5`, `== 2`. An absent counter reads as `0`.
+- Text slots (and map entries) support `==` and `!=` against string
+  literals: `!= "stop"`, `== "go"`.
+- Any arm may compare against another slot of the same kind: `== other`,
+  `< limit` — the comparison is skipped when the other slot is unset or of a
+  different kind.
+- A literal arm (`"value" -> rule`) remains the exact-match form and is
+  rejected on counter slots (write an integer condition instead).
+- A pure literal scalar switch keeps the historical `StateSwitch` wire;
+  any condition arm or map-keyed switch compiles to the ordered
+  `StateSwitchCond` atom (literals become `eq` conditions).
+
 ### Slot copy and text equality: `copy`, `eq`
 
 - `copy src -> dst` copies the source slot's value verbatim into the
-  destination slot, consuming nothing (any slot kind — text, stack or counter
-  — copies as-is). A missing source fails the atom without mutating the
-  destination. The save/restore idiom for nested delimiters:
+  destination slot, consuming nothing (any slot kind — text, stack, counter
+  or map — copies as-is). A missing source fails the atom without mutating
+  the destination. The save/restore idiom for nested delimiters:
   `copy delim -> saved ( set delim = "(" ) … ( copy saved -> delim )`.
 - `eq slot = "literal"` is a zero-width assertion that the scalar text slot
   equals the literal; it fails otherwise. An unset slot or a slot of another
-  kind (stack/counter) fails without mutating state. Compare with
-  `count slot = N` for counters.
+  kind fails without mutating state. Compare with `count slot = N` for
+  counters. `eq map.key = "literal"` is the map-entry form.
 
 ### Stack/queue slots: `push`, `pop`, `peek`, `shift`
 
@@ -1076,11 +1135,75 @@ close = ( "}" (dec brace) )
 script = ( 1*(line) (count brace = 0) )
 ```
 
-### Rollback and caching
+### Map slots: `slot.key`
 
-State writes live in the capture store, so a failed branch rolls its stack,
-counter and scalar writes back with its captures. All state atoms are
-cache-unsafe: no enclosing composite that touches state is memoized.
+A map slot stores string keys to string values. A slot access may name a key
+with `.`:
+
+- `set env.k = "literal"` / `set env.k = ( expr )` writes the entry.
+- `state env.k` matches the stored entry value verbatim at the position.
+- `eq env.k = "literal"` asserts the entry's value zero-width.
+- `switch env.k { "a" -> rule _ -> rule }` and conditional switches dispatch
+  on the entry.
+
+A missing key fails the consuming/matching forms; an absent map slot reads as
+the empty map (and writes create it).
+
+### Scoped state blocks (frames)
+
+`state { expr }` opens a state frame: the inner expression evaluates with the
+current slot values, and every state write made inside the block is
+discarded when the block exits — on success **and** on failure — restoring the
+enclosing values (including maps and stacks). Nested blocks compose; reads
+inside a block see the enclosing slots.
+
+```
+inner = ((set mode = "inner") "x")
+t = ((set mode = "outer") (state { inner }) (eq mode = "outer"))
+```
+
+This compiles to the existing `Scope` atom, shared by both engines. It is the
+explicit frame primitive for complex machines: the scope-entry snapshot is
+restored at scope exit.
+
+### Rollback, cache safety, and incremental invalidation
+
+State writes live in the capture store, so the deterministic rollback
+discipline is the capture-scope one in both engines:
+
+- a failed alternative branch rolls its state writes back before the next
+  branch; a successful branch's writes persist;
+- a failed sequence rolls back the writes of its earlier elements (a
+  successful sequence commits them);
+- a failed repetition iteration discards only its own writes; a repetition
+  that falls below `min` discards the whole run;
+- lookahead (`&` / `!`) never persists state writes;
+- `state { … }` (Scope) discards all inner writes at exit.
+
+Cache safety:
+
+- every state atom is cache-unsafe: the atom and its ancestors are never
+  memoized in the dense packrat cache (a stateless subtree alongside them may
+  be); state reads/writes that do use a dynamic cache key on the visible
+  capture content, so a replay across a changed state is impossible;
+- the Ruby VM declines state atoms and falls back to the Ruby interpreter;
+  the Rust bytecode VM declines stateful atoms with `UnsupportedFeature` and
+  the automatic backend selection routes state grammars to the packrat
+  walker; the reference mode agrees with the default walker;
+- Rust incremental parsing treats any state atom as dynamic: the
+  splice/snapshot tree-graft path is disabled and the derivation re-runs, so
+  an incremental edit produces the same result as a full parse (including
+  state-count failures after a deletion).
+
+### Wire encoding
+
+The declaration metadata rides the envelope (`"states"` keeps the existing
+slot→type map; `"state_defaults"` is added when defaults are declared), and
+the defaults seed the entry root with a `StateSeed` atom in the portable
+grammar JSON. New atoms are additive: `StateSwitchCond`, `StateMapSet`,
+`StateMapMatch`, `StateMapEq`, `StateSeed`; older artifacts (no new fields,
+no new atoms) load unchanged. The `dynamic` flag is set for grammars with
+state atoms or declared defaults.
 
 ## Extension boundary: portable vs host-only
 
@@ -1173,15 +1296,17 @@ every alternative and reports:
 
 > **Runtime-state boundary.** Artifacts whose envelope carries
 > `"dynamic": true` — grammars using the state atoms (`set`/`state`/`switch`,
-> `push`/`pop`/`peek`/`shift`, `inc`/`dec`/`count`, `copy`/`eq`) — evaluate
-> state atomically in both the Ruby interpreter and the Rust native engine
-> (the portable atoms carry the state machines); they remain portable.
-> `custom` bindings are host-only: portable compilation rejects them (see
-> *Extension boundary: portable vs host-only*), and a host-runtime artifact
-> carries `"customs"` plus `"host_only": true`. The Rust engine aborts loudly
-> when it reaches a `CustomRef`, and the Ruby runtime re-runs the parse with
-> the bound class. Runtimes that do not implement a state atom reject the
-> unknown tag loudly rather than matching it under the wrong rule.
+> `push`/`pop`/`peek`/`shift`, `inc`/`dec`/`count`, `copy`/`eq`,
+> `slot.key` map operations, conditional switches, scoped state blocks, and
+> declared state defaults) — evaluate state atomically in both the Ruby
+> interpreter and the Rust native engine (the portable atoms carry the state
+> machines); they remain portable. `custom` bindings are host-only: portable
+> compilation rejects them (see *Extension boundary: portable vs host-only*),
+> and a host-runtime artifact carries `"customs"` plus `"host_only": true`.
+> The Rust engine aborts loudly when it reaches a `CustomRef`, and the Ruby
+> runtime re-runs the parse with the bound class. Runtimes that do not
+> implement a state atom reject the unknown tag loudly rather than matching
+> it under the wrong rule.
 
 ```json
 {
