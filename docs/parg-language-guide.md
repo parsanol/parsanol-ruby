@@ -357,7 +357,7 @@ artifact.capture_paths          # { "main" => schema, ... } for every entry
   grammar-authored captures, and are not listed; `capture_paths` describes
   the binding layer's vocabulary.
 
-status: in flight (ruby#645) — duplicate-capture diagnostics, the zero-width
+status: shipped (1.8.16.1) — duplicate-capture diagnostics, the zero-width
 marker's emission contract, and capture-path introspection.
 
 ### Unicode position
