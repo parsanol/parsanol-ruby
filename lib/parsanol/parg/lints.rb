@@ -1041,9 +1041,17 @@ module Parsanol
       class DuplicateCaptures
         Capture = Struct.new(:name, :offset)
 
+        # A file-level opt-out for legacy generated grammars (parsanol-ruby#670,
+        # the Semalume lite tier): a comment with `parg-lint: allow
+        # duplicate-captures` anywhere in the source disables this error for
+        # the whole file. Everything else stays a hard error.
+        OPT_OUT = /#+\s*parg-lint:\s*allow\b[^\n]*\bduplicate[-_]captures?\b/
+
         def errors(document, _compiler)
           @document = document
           @source = document.source
+          return [] if @source.to_s.match?(OPT_OUT)
+
           @memo = {}
           errors = []
           document.rules.each do |rule_name, node|
