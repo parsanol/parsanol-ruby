@@ -26,6 +26,17 @@ RSpec.describe "PARG capture ergonomics (ruby#645)" do
   end
 
   describe "duplicate explicit capture names in one sequence" do
+    it "opts a legacy grammar out with a file-level allow comment (parsanol-ruby#670)" do
+      source = <<~PARG
+        # parg-lint: allow duplicate-captures
+        grammar DupOptOut version "1.0.0" edition 2 {
+          root = "a" as x "b" as x
+          entry main: root
+        }
+      PARG
+      expect { compile_envelope(source) }.not_to raise_error
+    end
+
     it "fails compilation naming the rule and the line/column of both occurrences" do
       source = <<~PARG
         grammar Dup version "1.0.0" edition 2 {
