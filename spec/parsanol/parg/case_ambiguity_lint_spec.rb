@@ -52,4 +52,18 @@ RSpec.describe "PARG case ambiguity lint" do
     PARG
     compile_source(source)
   end
+
+  # A predicate is a guard, not a content matcher: a branch ending in one
+  # is not an empty-matching branch. Regression for the exact nullability
+  # treating :pred as nullable — it rejected EOF-terminated alternatives
+  # in the ANTLR grammars-v4 port (java compilationUnit, sql/tsql, ...).
+  it "treats a predicate as a guard, not an empty match" do
+    source = <<~PARG
+      grammar Demo version "1.0.0" {
+        a = [ "x" ] !"y" / "z"
+        entry main: a
+      }
+    PARG
+    expect { compile_source(source) }.not_to raise_error
+  end
 end

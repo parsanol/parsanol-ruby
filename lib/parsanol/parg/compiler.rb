@@ -1015,7 +1015,7 @@ module Parsanol
         when :seq then node.a.all? { |item| nullable?(item, visiting) }
         when :alt then node.a.any? { |branch| nullable?(branch, visiting) }
         when :rep, :lazy_rep then node.b.zero? || nullable?(node.a, visiting)
-        when :opt, :lazy_opt, :pred then true
+        when :opt, :lazy_opt then true
         when :cap then nullable?(node.b, visiting)
         when :state_scope then nullable?(node.a, visiting)
         when :ref
