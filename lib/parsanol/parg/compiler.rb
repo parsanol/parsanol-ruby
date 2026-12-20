@@ -999,8 +999,42 @@ module Parsanol
         @warnings << message
       end
 
-      def nullable?(node)
-        first_set(node).include?(EPS)
+      # Exact least-fixed-point nullability: whether the node can match the
+      # empty string. first_set over-approximates through a left-recursive
+      # cycle (a cycle yields ANY + EPS), which turned non-nullable
+      # repetitions over recursive rules into "repetition body can match
+      # empty input" compile errors. The walk guards rule references already
+      # on the stack (a ref in a cycle contributes false — the least fixed
+      # point), the same convention the left-recursion analysis uses.
+      def nullable?(node, visiting = {})
+        return true if node.nil?
+
+        case node.kind
+        when :lit then node.a.empty?
+        when :class, :table then false
+        when :seq then node.a.all? { |item| nullable?(item, visiting) }
+        when :alt then node.a.any? { |branch| nullable?(branch, visiting) }
+        when :rep, :lazy_rep then node.b.zero? || nullable?(node.a, visiting)
+        when :opt, :lazy_opt then true
+        when :pred then true
+        when :cap then nullable?(node.b, visiting)
+        when :state_scope then nullable?(node.a, visiting)
+        when :ref
+          name = node.a
+          return false if visiting[name]
+
+          body = fetch_rule(name)
+          return false if body.nil?
+
+          visiting[name] = true
+          begin
+            nullable?(body, visiting)
+          ensure
+            visiting.delete(name)
+          end
+        else
+          first_set(node).include?(EPS)
+        end
       end
 
       def first_set(node)

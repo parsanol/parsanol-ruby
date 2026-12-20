@@ -91,4 +91,29 @@ RSpec.describe "PARG direct left recursion" do
       compile("grammar R version \"1.0.0\" {\n  __left_r_1 = \"x\"\n\n  entry r: __left_r_1\n}")
     end.to raise_error(Parsanol::PARG::CompileError, /reserved/)
   end
+
+  # Exact nullability: a left-recursive cycle used to make first_set answer
+  # ANY + EPS, so a suffix or repetition over a recursive rule read as
+  # nullable ("must begin with a bare reference" / "repetition body can
+  # match empty input"). The ANTLR grammars-v4 ports (tmg, sql/snowflake)
+  # hit this.
+  it "treats a recursive reference as non-nullable in the suffix check" do
+    source = <<~PARG
+      grammar LeftRecCycleNullable version "1.0.0" edition "v2" {
+        expr = lv "=" expr / rv
+        rv = primary
+        primary = lv / "(" expr ")" / NUMBER
+        lv = NAME / lv 1*( expr )
+        NAME = %x41-5A
+        NUMBER = %x30-39
+
+        entry main: expr
+
+        test main {
+          accept "A"
+        }
+      }
+    PARG
+    expect { compile(source) }.not_to raise_error
+  end
 end
