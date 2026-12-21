@@ -1065,7 +1065,7 @@ module Parsanol
         end
 
         def opted_out?(document)
-          document.source.to_s.match?(OPT_OUT) ? true : false
+          document.source.to_s.match?(OPT_OUT)
         end
 
         def findings(document)
