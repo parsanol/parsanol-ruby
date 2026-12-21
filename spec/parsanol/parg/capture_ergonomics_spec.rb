@@ -37,6 +37,20 @@ RSpec.describe "PARG capture ergonomics (ruby#645)" do
       expect { compile_envelope(source) }.not_to raise_error
     end
 
+    it "reports the opted-out duplicates as advisory warnings (parsanol-rs#1048)" do
+      source = <<~PARG
+        # parg-lint: allow duplicate-captures
+        grammar DupOptOutWarn version "1.0.0" edition 2 {
+          root = "a" as x "b" as x
+          entry main: root
+        }
+      PARG
+      document = Parsanol::PARG::Parser.new(source).parse
+      result = Parsanol::PARG::Compiler.compile(document)
+      expect(result.warnings.map(&:to_s))
+        .to include(a_string_matching(/rule root: duplicate capture name "x"/))
+    end
+
     it "fails compilation naming the rule and the line/column of both occurrences" do
       source = <<~PARG
         grammar Dup version "1.0.0" edition 2 {

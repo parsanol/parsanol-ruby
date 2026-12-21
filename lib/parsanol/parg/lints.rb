@@ -1048,19 +1048,36 @@ module Parsanol
         OPT_OUT = /#+\s*parg-lint:\s*allow\b[^\n]*\bduplicate[-_]captures?\b/
 
         def errors(document, _compiler)
-          @document = document
-          @source = document.source
-          return [] if @source.to_s.match?(OPT_OUT)
+          return [] if opted_out?(document)
 
-          @memo = {}
-          errors = []
-          document.rules.each do |rule_name, node|
-            check(node, rule_name, [rule_name], errors)
-          end
-          errors
+          findings(document)
         end
 
-        def warnings(_document, _compiler) = []
+        # The opt-out keeps the grammar compiling (parsanol-ruby#670), but
+        # the duplicate keys still merge right-biased at runtime and the
+        # outer capture is dropped from the result (parsanol-rs#1048):
+        # report the findings as advisory warnings instead of discarding
+        # them.
+        def warnings(document, _compiler)
+          return [] unless opted_out?(document)
+
+          findings(document).map { |message| Advisory.new(message) }
+        end
+
+        def opted_out?(document)
+          document.source.to_s.match?(OPT_OUT)
+        end
+
+        def findings(document)
+          @document = document
+          @source = document.source
+          @memo = {}
+          findings = []
+          document.rules.each do |rule_name, node|
+            check(node, rule_name, [rule_name], findings)
+          end
+          findings
+        end
 
         private
 
