@@ -15,7 +15,7 @@ grammar.flavor.parg  ──compile──▶  artifact.json (portable grammar + b
      │                                      │
      └── the committed contract             ├── parsanol-ruby (atoms, parse)
                                             ├── parsanol-rs    (Grammar::from_json)
-                                            └── @parsanol/wasm
+                                            └── parsanol/browser
 ```
 
 The design has one rule: **a grammar or binding change is one edit in one
