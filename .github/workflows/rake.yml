@@ -43,6 +43,9 @@ jobs:
           - os: ubuntu-22.04
             ruby: "4.0"
             cargo-cache: "false"
+          - os: ubuntu-22.04
+            ruby: "4.1"
+            cargo-cache: "false"
 
           # Linux ARM64
           - os: ubuntu-22.04-arm
@@ -56,6 +59,9 @@ jobs:
             cargo-cache: "false"
           - os: ubuntu-22.04-arm
             ruby: "4.0"
+            cargo-cache: "false"
+          - os: ubuntu-22.04-arm
+            ruby: "4.1"
             cargo-cache: "false"
 
           # macOS Intel (cache only on 3.4)
@@ -71,6 +77,9 @@ jobs:
           - os: macos-15-intel
             ruby: "4.0"
             cargo-cache: "false"
+          - os: macos-15-intel
+            ruby: "4.1"
+            cargo-cache: "false"
 
           # macOS Apple Silicon (cache only on 3.4)
           - os: macos-15
@@ -85,6 +94,9 @@ jobs:
           - os: macos-15
             ruby: "4.0"
             cargo-cache: "false"
+          - os: macos-15
+            ruby: "4.1"
+            cargo-cache: "false"
 
           # Windows x64 (cache only on 3.4)
           - os: windows-2025
@@ -98,6 +110,9 @@ jobs:
             cargo-cache: true
           - os: windows-2025
             ruby: "4.0"
+            cargo-cache: "false"
+          - os: windows-2025
+            ruby: "4.1"
             cargo-cache: "false"
 
           # NOTE: Windows ARM64 is disabled for CI (building from source) because
