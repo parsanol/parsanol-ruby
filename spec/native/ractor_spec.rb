@@ -149,7 +149,13 @@ RSpec.describe "Parsanol::Native Ractor safety",
     expect(ractor_result(ractor)).to eq("ParseFailed")
   end
 
-  it "settles native availability from a cold Ractor in a fresh process" do
+  # Ruby < 3.4: RubyGems' activation monitor is not shareable and an
+  # autoload / require from a non-main Ractor raises IsolationError /
+  # Ractor::UnsafeError, so a cold Ractor cannot load the extension there.
+  # On those Rubies warm the extension on the main Ractor first (the
+  # in-process examples above run after the `before` warm-up).
+  it "settles native availability from a cold Ractor in a fresh process",
+     if: RUBY_VERSION >= "3.4" do
     lib = File.expand_path("../../lib", __dir__)
     script = <<~RUBY
       $LOAD_PATH.unshift(#{lib.inspect})
