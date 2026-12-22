@@ -33,6 +33,10 @@ module Parsanol
       TAG_SEQUENCE = 0x0D
 
       class << self
+        def state
+          Parsanol::RactorSupport.fetch(:batch_decoder_state) { {} }
+        end
+
         # Decode a flat u64 array into Ruby AST with Slice objects
         #
         # @param data [Array<Integer>] Flat u64 array from batch parser
@@ -40,11 +44,11 @@ module Parsanol
         # @param slice_class [Class] The Slice class to use
         # @return [Object] Ruby AST (Hash, Array, Slice, etc.)
         def decode(data, input, slice_class)
-          @input = input
-          @input_bytes = input.b
-          @slice_class = slice_class
-          @pos = 0
-          @data = data
+          state[:input] = input
+          state[:input_bytes] = input.b
+          state[:slice_class] = slice_class
+          state[:pos] = 0
+          state[:data] = data
           decode_value
         end
 
@@ -135,46 +139,46 @@ module Parsanol
         end
 
         def decode_value
-          tag = @data[@pos]
-          @pos += 1
+          tag = state[:data][state[:pos]]
+          state[:pos] += 1
 
           case tag
           when TAG_NIL
             nil
           when TAG_BOOL
-            val = @data[@pos]
-            @pos += 1
+            val = state[:data][state[:pos]]
+            state[:pos] += 1
             val != 0
           when TAG_INT
-            val = @data[@pos]
-            @pos += 1
+            val = state[:data][state[:pos]]
+            state[:pos] += 1
             # Handle negative numbers (signed i64 stored as u64)
             if val >= 0x8000_0000_0000_0000
               val = val - 0x1_0000_0000_0000_0000
             end
             val
           when TAG_FLOAT
-            bits = @data[@pos]
-            @pos += 1
+            bits = state[:data][state[:pos]]
+            state[:pos] += 1
             # Convert IEEE 754 bits to float
             [bits].pack("Q").unpack1("D")
           when TAG_STRING
-            offset = @data[@pos]
-            length = @data[@pos + 1]
-            @pos += 2
+            offset = state[:data][state[:pos]]
+            length = state[:data][state[:pos] + 1]
+            state[:pos] += 2
             create_slice(offset, length)
           when TAG_SYMBOL
             # Symbol is encoded like inline string: len, then u64 chunks
-            len = @data[@pos]
-            @pos += 1
+            len = state[:data][state[:pos]]
+            state[:pos] += 1
             str = decode_inline_string_bytes(len)
             str.to_sym
           when TAG_INLINE_STRING
             # Inline string: len, then u64 chunks (same wire form as
             # TAG_SYMBOL without the to_sym). Emitted by the rs 0.8.x
             # engine; previously unhandled here (parsanol-ruby#83).
-            len = @data[@pos]
-            @pos += 1
+            len = state[:data][state[:pos]]
+            state[:pos] += 1
             decode_inline_string_bytes(len)
           when TAG_REPETITION
             inner = decode_value
@@ -187,32 +191,32 @@ module Parsanol
           when TAG_HASH_START
             decode_hash
           else
-            raise "Unknown tag: #{tag} at position #{@pos - 1}"
+            raise "Unknown tag: #{tag} at position #{state[:pos] - 1}"
           end
         end
 
         def decode_array
           result = []
           loop do
-            tag = @data[@pos]
+            tag = state[:data][state[:pos]]
             break if tag == TAG_ARRAY_END
 
             result << decode_value
           end
-          @pos += 1 # consume TAG_ARRAY_END
+          state[:pos] += 1 # consume TAG_ARRAY_END
           result
         end
 
         def decode_hash
           result = {}
           loop do
-            tag = @data[@pos]
+            tag = state[:data][state[:pos]]
             break if tag == TAG_HASH_END
 
             # Read key
             raise "Expected TAG_HASH_KEY, got #{tag}" unless tag == TAG_HASH_KEY
 
-            @pos += 1
+            state[:pos] += 1
             key = decode_inline_string
 
             # Read value
@@ -221,13 +225,13 @@ module Parsanol
             # Keep original key format (camelCase) for Ruby parser compatibility
             result[key.to_sym] = value
           end
-          @pos += 1 # consume TAG_HASH_END
+          state[:pos] += 1 # consume TAG_HASH_END
           result
         end
 
         def decode_inline_string
-          len = @data[@pos]
-          @pos += 1
+          len = state[:data][state[:pos]]
+          state[:pos] += 1
           decode_inline_string_bytes(len)
         end
 
@@ -239,8 +243,8 @@ module Parsanol
           chunks = (len + 7) / 8
           bytes = String.new(encoding: "ASCII-8BIT", capacity: len)
           chunks.times do
-            chunk = @data[@pos]
-            @pos += 1
+            chunk = state[:data][state[:pos]]
+            state[:pos] += 1
             8.times do |byte_idx|
               break if bytes.bytesize >= len
 
@@ -252,9 +256,9 @@ module Parsanol
         end
 
         def create_slice(offset, length)
-          content = @input_bytes[offset, length]
+          content = state[:input_bytes][offset, length]
           content = content.force_encoding("UTF-8") if content
-          @slice_class.new(offset, content, @input)
+          state[:slice_class].new(offset, content, state[:input])
         end
       end
     end
