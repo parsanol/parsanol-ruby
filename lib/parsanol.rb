@@ -42,9 +42,6 @@ module Parsanol
   # The PARG grammar language (text source -> checksummed artifact).
   autoload :PARG, "parsanol/parg"
 
-  # Ractor-isolation helpers for the library's lazy caches.
-  autoload :RactorSupport, "parsanol/ractor_support"
-
   # Machine-readable parse diagnostics (parsanol-ruby#646).
   autoload :ParseDiagnostic, "parsanol/parse_diagnostic"
 
@@ -350,6 +347,12 @@ module Parsanol
 end
 
 require "parsanol/version"
+
+# Ractor-isolation helpers for the library's lazy caches. Loaded eagerly:
+# referencing an autoload from a non-main Ractor raises Ractor::UnsafeError
+# on Ruby < 3.4, and the Ractor-side cache accessors call this from inside
+# Ractors. The file is tiny.
+require "parsanol/ractor_support"
 
 # Load lazily via autoload (entries live in the file that owns each
 # constant's namespace): `require "parsanol"` is on every consumer's hot
