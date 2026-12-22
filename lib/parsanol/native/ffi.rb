@@ -13,15 +13,20 @@ module Parsanol
       end
 
       class << self
-        @available = nil
+        def state
+          Parsanol::RactorSupport.fetch(:ffi_state) do
+            { available: nil, binding: nil, buffer: nil, handles: {} }
+          end
+        end
 
         def available?
-          return @available unless @available.nil?
+          st = state
+          return st[:available] unless st[:available].nil?
 
-          @available = begin
+          st[:available] = begin
             require "ffi"
             lib = locate_library
-            lib && bind_library(lib)
+            lib && bind_library(lib, st)
           rescue LoadError, StandardError
             false
           end
@@ -32,7 +37,8 @@ module Parsanol
         # contract, including the single reporter-pass fallback to the
         # pure-Ruby engine for parslet-compatible failure errors.
         def parse(grammar, input)
-          unless available? && @binding
+          st = state
+          unless available? && st[:binding]
             raise Error, "parsanol FFI library not available"
           end
 
@@ -43,27 +49,27 @@ module Parsanol
             json = ::Parsanol::Native::Parser.serialize_grammar(grammar)
             atom = grammar
           end
-          handle = @handles && @handles[json]
+          handle = st[:handles][json]
           if handle
             # Refresh recency: reinsertion moves the entry to the end,
             # so churn cannot evict a hot grammar's handle.
-            @handles[json] = @handles.delete(json)
+            st[:handles][json] = st[:handles].delete(json)
           else
-            handle = @binding.c_register(json)
+            handle = st[:binding].c_register(json)
             raise Error, "grammar registration failed" if handle.zero?
 
-            (@handles ||= {})[json] = handle
-            trim_handles
+            st[:handles][json] = handle
+            trim_handles(st)
           end
 
-          written = parse_into(handle, input)
+          written = parse_into(st, handle, input)
           if written.positive?
             return ::Parsanol::Native::BatchDecoder.decode_and_flatten(
-              @buffer.read_array_of_uint64(written), input, ::Parsanol::Slice
+              st[:buffer].read_array_of_uint64(written), input, ::Parsanol::Slice
             )
           end
 
-          message = @binding.c_last_error.to_s
+          message = st[:binding].c_last_error.to_s
           if atom
             return ::Parsanol::Native.raise_native_parse_error(
               RuntimeError.new(message), atom, input
@@ -80,11 +86,11 @@ module Parsanol
         # HandleEntry (parsed Grammar + engine state) forever, and the
         # map keys are full grammar JSON strings. Evicted handles are
         # released through c_release; a later miss re-registers.
-        def trim_handles
-          while @handles.size > ::Parsanol::Native::Parser::CACHE_LIMIT
-            json, handle = @handles.first
-            @handles.delete(json)
-            @binding.c_release(handle)
+        def trim_handles(st)
+          while st[:handles].size > ::Parsanol::Native::Parser::CACHE_LIMIT
+            json, handle = st[:handles].first
+            st[:handles].delete(json)
+            st[:binding].c_release(handle)
           end
         end
 
@@ -113,7 +119,7 @@ module Parsanol
           nil
         end
 
-        def bind_library(path) # rubocop:disable Naming/PredicateMethod -- binds and reports success
+        def bind_library(path, st) # rubocop:disable Naming/PredicateMethod -- binds and reports success
           binding_mod = Module.new do
             extend FFI::Library
 
@@ -137,8 +143,8 @@ module Parsanol
           # no-op (unknown handle), so the probe has no side effect.
           probe = binding_mod.c_last_error
           binding_mod.c_release(0)
-          @binding = binding_mod
-          @buffer = nil
+          st[:binding] = binding_mod
+          st[:buffer] = nil
           !probe.nil? || true
         end
 
@@ -146,16 +152,17 @@ module Parsanol
         # the batch lands in a persistent buffer that only grows —
         # steady-state parses allocate nothing. The explicit-length call
         # keeps interior NULs intact.
-        def parse_into(handle, input)
-          needed = @binding.c_parse_len(handle, input, input.bytesize, nil, 0)
+        def parse_into(st, handle, input)
+          binding = st[:binding]
+          needed = binding.c_parse_len(handle, input, input.bytesize, nil, 0)
           return needed unless needed.negative?
 
           cap = -needed
-          if @buffer.nil? || @buffer.total < cap * 8
-            @buffer&.free
-            @buffer = FFI::MemoryPointer.new(:uint64, cap * 2)
+          if st[:buffer].nil? || st[:buffer].total < cap * 8
+            st[:buffer]&.free
+            st[:buffer] = FFI::MemoryPointer.new(:uint64, cap * 2)
           end
-          @binding.c_parse_len(handle, input, input.bytesize, @buffer, cap)
+          binding.c_parse_len(handle, input, input.bytesize, st[:buffer], cap)
         end
       end
     end
