@@ -211,9 +211,9 @@ module Parsanol
       requested_mode = opts.delete(:mode)
       mode = requested_mode ||
         if compatibility == :parslet
-          Parsanol::Native.available? ? :native : :ruby
+          native_available_for_parse? ? :native : :ruby
         else
-          Parsanol::Native.available? && native_expressible? ? :native : :ruby
+          native_available_for_parse? && native_expressible? ? :native : :ruby
         end
       if compatibility == :parslet && mode == :json
         raise NotImplementedError, "Parslet compatibility does not yet support JSON mode"
@@ -333,6 +333,19 @@ module Parsanol
       raise
     end
 
+    # On Rubies before 3.4 a non-main Ractor cannot autoload constants;
+    # fall back to the Ruby engine instead of raising while resolving
+    # Parsanol::Native from a worker.
+    def native_available_for_parse?
+      Parsanol::Native.available?
+    rescue StandardError => e
+      raise unless defined?(Ractor::UnsafeError) &&
+        e.is_a?(Ractor::UnsafeError)
+
+      false
+    end
+    private :native_available_for_parse?
+
     # Public expressibility check (GH-71): true when the Rust native
     # backend can run this grammar, false when it must run on the Ruby
     # engine (Dynamic/custom atoms). Use it to pick an engine
@@ -344,7 +357,7 @@ module Parsanol
       # The ext attaches its methods lazily (available? triggers the load);
       # without this guard a first-touch call NoMethodErrors inside the
       # serializer (Dynamic.register -> Native.register_callback).
-      return false unless Parsanol::Native.available?
+      return false unless native_available_for_parse?
 
       Parsanol::Native::Parser.grammar_handle(root)
       true

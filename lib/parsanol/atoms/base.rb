@@ -67,8 +67,10 @@ module Parsanol
         # grammars transparently.
         # The VM implements strict memo semantics. The opt-in legacy policy
         # is currently supported by the Ruby interpreter only.
+        vm_ready = Parsanol::RactorSupport.main_ractor? ||
+          Parsanol.autoload?(:VM).nil?
         if compatibility == :strict && must_consume_all && source.is_a?(String) &&
-            (program = VM.program_for(self))
+            vm_ready && (program = VM.program_for(self))
           begin
             result = VM.run_for(self, program, source, true)
           rescue ArgumentError, TypeError
