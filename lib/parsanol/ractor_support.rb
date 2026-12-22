@@ -19,7 +19,12 @@ module Parsanol
     # True when running in the main Ractor (also true when the runtime
     # has no Ractor, e.g. older Rubies or non-GVL engines).
     def main_ractor?
-      !defined?(::Ractor) || ::Ractor.main?
+      return true unless defined?(::Ractor)
+      # Ractor.main? exists only on Ruby 3.4+; older Rubies compare
+      # against the main Ractor object.
+      return ::Ractor.main? if ::Ractor.respond_to?(:main?)
+
+      ::Ractor.current.equal?(::Ractor.main)
     end
 
     # The per-Ractor key/value store.
