@@ -48,6 +48,11 @@ module Parsanol
         #   })
         #
         def register(block, description: nil)
+          unless Parsanol::RactorSupport.main_ractor?
+            raise Parsanol::Native::UnsupportedGrammar,
+                  "dynamic atoms are not supported in non-main Ractors"
+          end
+
           # Register with Rust FFI
           ffi_id = Native.register_callback(@next_id,
                                             description || "Ruby callback ##{@next_id}")

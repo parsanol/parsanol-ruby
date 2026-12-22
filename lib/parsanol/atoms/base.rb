@@ -183,7 +183,7 @@ module Parsanol
       #
       # @param level [Integer] precedence value
       def self.precedence(level)
-        define_method(:precedence) { level }
+        Parsanol::RactorSupport.define_shareable_method(self, :precedence) { level }
       end
       precedence ATOM
 

@@ -135,13 +135,15 @@ module Parsanol
     # @param opts [Hash] options (:label for custom labeling)
     # @yield block that returns the rule's parser atom
     def rule(name, opts = {}, &definition)
+      label = opts[:label]
+      shared_definition = Parsanol::RactorSupport.shareable_proc(definition)
       undef_method name if method_defined? name
-      define_method(name) do
+      Parsanol::RactorSupport.define_shareable_method(self, name) do
         @rule_cache ||= {}
         return @rule_cache[name] if @rule_cache.key?(name)
 
         wrapper = proc {
-          atom = instance_eval(&definition)
+          atom = instance_eval(&shared_definition)
 
           if self.class.optimize_rules?
             atom = Parsanol::Optimizer.simplify_quantifiers(atom)
@@ -153,7 +155,7 @@ module Parsanol
           atom
         }
 
-        @rule_cache[name] = Atoms::Entity.new(name, opts[:label], &wrapper)
+        @rule_cache[name] = Atoms::Entity.new(name, label, &wrapper)
       end
     end
   end
