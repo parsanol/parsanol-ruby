@@ -62,7 +62,7 @@ RSpec.describe "VM FAIL dispatch and memoization seeding" do
       parser = parser_class.new
       parser.parse("k1=1\nk2=2\n", mode: :ruby)
 
-      heavy = Parsanol::VM.instance_variable_get(:@heavy) || {}
+      heavy = Parsanol::VM.vm_caches[:heavy]
       expect(heavy[parser.root]).to be(true)
     end
 
@@ -75,7 +75,7 @@ RSpec.describe "VM FAIL dispatch and memoization seeding" do
       parser = parser_class.new
       parser.parse("hello world", mode: :ruby)
 
-      heavy = Parsanol::VM.instance_variable_get(:@heavy) || {}
+      heavy = Parsanol::VM.vm_caches[:heavy]
       expect(heavy[parser.root]).to be_falsey
     end
   end

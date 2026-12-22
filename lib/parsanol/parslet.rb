@@ -138,8 +138,12 @@ module Parsanol
       # Check if rule optimization is enabled.
       # @return [Boolean]
       def optimize_rules?
-        @optimize_rules = false if @optimize_rules.nil?
-        @optimize_rules
+        return @optimize_rules unless @optimize_rules.nil?
+
+        # Ractors: a non-main Ractor may not set a class instance
+        # variable — the default is false, return it there.
+        @optimize_rules = false if Parsanol::RactorSupport.main_ractor?
+        false
       end
     end
 

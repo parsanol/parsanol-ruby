@@ -20,9 +20,8 @@ describe "VM program cache bounds" do
   end
 
   def cache_sizes
-    programs = Parsanol::VM.instance_variable_get(:@programs)
-    heavy = Parsanol::VM.instance_variable_get(:@heavy)
-    [programs ? programs.size : 0, heavy ? heavy.size : 0]
+    caches = Parsanol::VM.vm_caches
+    [caches[:programs].size, caches[:heavy].size]
   end
 
   it "serves a stable program per grammar across parses" do

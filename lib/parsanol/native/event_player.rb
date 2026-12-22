@@ -85,8 +85,8 @@ module Parsanol
       private
 
       def symbol(key)
-        @@symbol_cache ||= {}
-        @@symbol_cache[key] ||= key.to_sym
+        cache = Parsanol::RactorSupport.fetch(:symbol_cache) { {} }
+        cache[key] ||= key.to_sym
       end
     end
   end

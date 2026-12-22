@@ -235,7 +235,9 @@ module Parsanol
       # grammar identity — the scan walks the atom tree once.
       def native_expressible?(grammar)
         root = grammar.is_a?(Parsanol::Parser) ? grammar.root : grammar
-        cache = (@expressible_cache ||= {}.compare_by_identity)
+        # Per-Ractor cache: a non-main Ractor may not set a module's
+        # instance variables (Ractor::IsolationError).
+        cache = Parsanol::RactorSupport.fetch(:native_expressible) { {}.compare_by_identity }
         cache.fetch(root) do
           expressible = !contains_inexpressible?(root, {}.compare_by_identity)
           cache[root] = expressible
@@ -540,9 +542,10 @@ module Parsanol
 
     class << self
       def native_load!
-        return @native_state unless @native_state == :pending
+        state = @native_state
+        return state unless state == :pending
 
-        @native_state = begin
+        result = begin
           ruby_version = RUBY_VERSION.split(".").take(2).join(".")
           require "parsanol/#{ruby_version}/parsanol_native"
           :loaded
@@ -554,8 +557,12 @@ module Parsanol
             :unavailable
           end
         end
-        name_cache_version if @native_state == :loaded
-        @native_state
+        # Ractors: a non-main Ractor may not set a module's instance
+        # variable; the require above is idempotent, so the Ractor
+        # simply reports the state without memoizing it.
+        @native_state = result if Parsanol::RactorSupport.main_ractor?
+        name_cache_version if result == :loaded
+        result
       end
 
       private
