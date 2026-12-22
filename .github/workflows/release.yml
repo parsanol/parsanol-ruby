@@ -278,7 +278,7 @@ jobs:
         id: cross-gem
         with:
           platform: ${{ matrix.ruby-platform }}
-          ruby-versions: "3.2,3.3,3.4,4.0"
+          ruby-versions: "3.2,3.3,3.4,4.0,4.1"
 
       # logifos-ruby#20: a logifos release shipped platform gems with no
       # engine in them, and the smoke jobs install only six of the ten
