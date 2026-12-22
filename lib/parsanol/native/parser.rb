@@ -16,41 +16,87 @@ module Parsanol
 
       # Identity-keyed memo: root atom object => structure hash. Keyed
       # by the OBJECT, not object_id — a recycled id must never return a
-      # dead grammar's hash for a new grammar (through GRAMMAR_CACHE /
-      # HANDLE_CACHE that would alias the new grammar to the old
+      # dead grammar's hash for a new grammar (through grammar_cache /
+      # handle_cache that would alias the new grammar to the old
       # grammar's serialized JSON and Rust handle: a silent wrong
       # native parse).
-      GRAMMAR_HASH_CACHE = Hash.new.compare_by_identity
-      GRAMMAR_CACHE = Hash.new
-      # structure-hash => Rust-side grammar handle. Keyed by content so a
-      # recycled object_id can never alias a different grammar.
-      HANDLE_CACHE = Hash.new
+      #
+      # The caches are Ractor-isolated (see #local_caches): Ractor
+      # isolation forbids sharing a mutable Hash through a constant and
+      # forbids setting a module's instance variables from a non-main
+      # Ractor.
 
       class << self
-        @cached_available = nil
+        # Per-Ractor cache bag. Thread.current[] is isolated per Ractor
+        # (and per Fiber), so every Ractor gets its own grammar caches;
+        # nothing mutable is shared across Ractors.
+        def local_caches
+          Thread.current[:parsanol_native_parser_caches] ||= {
+            grammar_hash: Hash.new.compare_by_identity,
+            grammar: Hash.new,
+            handle: Hash.new,
+          }
+        end
+
+        # Identity-keyed memo: root atom object => structure hash.
+        def grammar_hash_cache
+          local_caches[:grammar_hash]
+        end
+
+        # structure-hash => serialized grammar JSON.
+        def grammar_cache
+          local_caches[:grammar]
+        end
+
+        # structure-hash => Rust-side grammar handle. Keyed by content so a
+        # recycled object_id can never alias a different grammar.
+        def handle_cache
+          local_caches[:handle]
+        end
+
+        # Availability memo, per Ractor: Thread.current[] is isolated per
+        # Ractor (a non-main Ractor may not set a module's instance
+        # variables — Ractor::IsolationError).
+        def availability_state
+          Parsanol::RactorSupport.fetch(:native_availability) { {} }
+        end
 
         def available?
-          return @cached_available unless @cached_available.nil?
+          state = availability_state
+          return state[:available] if state.key?(:available)
 
-          @ext_loaded = begin
-            # Try versioned path first (released gem), then non-versioned (local dev)
-            ruby_version = RUBY_VERSION.split(".").take(2).join(".")
-            begin
-              require "parsanol/#{ruby_version}/parsanol_native"
-            rescue LoadError
-              require "parsanol/parsanol_native"
-            end
-            Parsanol::Native.is_available
-          rescue LoadError
-            false
-          end
-          @cached_available = @ext_loaded || Ffi.available?
+          state[:ext_loaded] = probe_extension_loaded
+          state[:available] = state[:ext_loaded] || Ffi.available?
         end
 
         # True when the MRI C-API extension is loaded; false when the
         # engine runs through the ffi-gem cdylib tier instead.
         def extension_loaded?
-          @ext_loaded ? true : false
+          state = availability_state
+          return state[:ext_loaded] ? true : false if state.key?(:ext_loaded)
+
+          state[:ext_loaded] = probe_extension_loaded
+          state[:ext_loaded] ? true : false
+        end
+
+        # Load (if needed) and report whether the MRI C-API extension is
+        # available. The require is idempotent; the per-Ractor memo lives
+        # in #availability_state.
+        def probe_extension_loaded
+          # Try versioned path first (released gem), then non-versioned (local dev)
+          ruby_version = RUBY_VERSION.split(".").take(2).join(".")
+          begin
+            require "parsanol/#{ruby_version}/parsanol_native"
+          rescue LoadError
+            begin
+              require "parsanol/parsanol_native"
+            rescue LoadError
+              return false
+            end
+          end
+          Parsanol::Native.is_available
+        rescue LoadError
+          false
         end
 
         # Parse input with a Ruby grammar, returning clean AST.
@@ -99,11 +145,11 @@ module Parsanol
           # strict structure hash deliberately omits repeated-node targets.
           # Retaining the root in this bounded key also prevents id recycling.
           cache_key = legacy ? [:parslet, root_atom] : grammar_cache_key(root_atom)
-          handle = HANDLE_CACHE[cache_key]
+          handle = handle_cache[cache_key]
           if handle
             # Refresh recency: reinsertion moves the entry to the end,
             # so churn cannot evict a hot grammar's handle.
-            HANDLE_CACHE[cache_key] = HANDLE_CACHE.delete(cache_key)
+            handle_cache[cache_key] = handle_cache.delete(cache_key)
             apply_diagnostics_policy(handle, diagnostics_policy)
             return handle
           end
@@ -111,7 +157,7 @@ module Parsanol
           json = legacy ? GrammarSerializer.serialize(root_atom, preserve_identity: true) : grammar_json(root_atom)
           handle = Native._register_grammar(json)
           apply_diagnostics_policy(handle, diagnostics_policy)
-          HANDLE_CACHE[cache_key] = handle
+          handle_cache[cache_key] = handle
           trim_caches
           handle
         end
@@ -139,9 +185,9 @@ module Parsanol
 
           root_atom = root_atom.root if root_atom.is_a?(::Parsanol::Parser)
           cache_key = [:parslet_diagnostics, root_atom]
-          if HANDLE_CACHE.key?(cache_key)
-            handle = HANDLE_CACHE.delete(cache_key)
-            HANDLE_CACHE[cache_key] = handle
+          if handle_cache.key?(cache_key)
+            handle = handle_cache.delete(cache_key)
+            handle_cache[cache_key] = handle
             apply_diagnostics_policy(handle, policy) if handle
             return handle || nil
           end
@@ -153,7 +199,7 @@ module Parsanol
           shared = GrammarSerializer.serialize(root_atom, preserve_identity: true)
           same = JSON.parse(json)["atoms"].size == JSON.parse(shared)["atoms"].size
           handle = same ? false : Native._register_grammar(json)
-          HANDLE_CACHE[cache_key] = handle
+          handle_cache[cache_key] = handle
           trim_caches
           apply_diagnostics_policy(handle, policy) if handle
           handle || nil
@@ -171,37 +217,37 @@ module Parsanol
         # grammar_handle call re-registers.
         # Handle for a pre-serialized grammar (a sealed artifact's stored
         # entry grammar), cached under the caller's +key+ in the same
-        # bounded HANDLE_CACHE as atom grammars, so clear_cache and
+        # bounded handle_cache as atom grammars, so clear_cache and
         # trim_caches release it like any other handle.
         def json_handle(key, json)
-          handle = HANDLE_CACHE[key]
+          handle = handle_cache[key]
           if handle
-            HANDLE_CACHE[key] = HANDLE_CACHE.delete(key)
+            handle_cache[key] = handle_cache.delete(key)
             return handle
           end
 
           handle = Native._register_grammar(json)
-          HANDLE_CACHE[key] = handle
+          handle_cache[key] = handle
           trim_caches
           handle
         end
 
         def invalidate_handle(handle)
-          HANDLE_CACHE.reject! { |_key, cached| cached == handle }
+          handle_cache.reject! { |_key, cached| cached == handle }
         end
 
         def clear_cache
-          HANDLE_CACHE.each_value { |handle| Native._release_grammar(handle) if handle }
-          GRAMMAR_HASH_CACHE.clear
-          GRAMMAR_CACHE.clear
-          HANDLE_CACHE.clear
+          handle_cache.each_value { |handle| Native._release_grammar(handle) if handle }
+          grammar_hash_cache.clear
+          grammar_cache.clear
+          handle_cache.clear
         end
 
         def cache_stats
           {
-            hash_cache_size: GRAMMAR_HASH_CACHE.size,
-            grammar_cache_size: GRAMMAR_CACHE.size,
-            handle_cache_size: HANDLE_CACHE.size,
+            hash_cache_size: grammar_hash_cache.size,
+            grammar_cache_size: grammar_cache.size,
+            handle_cache_size: handle_cache.size,
           }
         end
 
@@ -216,12 +262,12 @@ module Parsanol
 
         def grammar_cache_key(root_atom)
           root_atom = root_atom.root if root_atom.is_a?(::Parsanol::Parser)
-          cached = GRAMMAR_HASH_CACHE[root_atom]
+          cached = grammar_hash_cache[root_atom]
           return cached if cached
 
           hash = grammar_structure_hash(root_atom)
-          GRAMMAR_HASH_CACHE[root_atom] = hash
-          GRAMMAR_HASH_CACHE.shift while GRAMMAR_HASH_CACHE.size > CACHE_LIMIT
+          grammar_hash_cache[root_atom] = hash
+          grammar_hash_cache.shift while grammar_hash_cache.size > CACHE_LIMIT
           hash
         end
 
@@ -232,11 +278,11 @@ module Parsanol
           end
 
           cache_key = grammar_cache_key(root_atom)
-          json = GRAMMAR_CACHE[cache_key]
+          json = grammar_cache[cache_key]
           return json if json
 
           json = GrammarSerializer.serialize(root_atom)
-          GRAMMAR_CACHE[cache_key] = json
+          grammar_cache[cache_key] = json
           json
         end
 
@@ -245,13 +291,13 @@ module Parsanol
         # accumulate. Re-registration on a later miss is cheap: the
         # Rust artifact cache reloads the compiled program.
         def trim_caches
-          while HANDLE_CACHE.size > CACHE_LIMIT
-            key, handle = HANDLE_CACHE.first
-            HANDLE_CACHE.delete(key)
-            GRAMMAR_CACHE.delete(key)
+          while handle_cache.size > CACHE_LIMIT
+            key, handle = handle_cache.first
+            handle_cache.delete(key)
+            grammar_cache.delete(key)
             Native._release_grammar(handle) if handle
           end
-          GRAMMAR_CACHE.shift while GRAMMAR_CACHE.size > CACHE_LIMIT
+          grammar_cache.shift while grammar_cache.size > CACHE_LIMIT
         end
 
         def grammar_structure_hash(atom)
@@ -337,7 +383,7 @@ module Parsanol
             append_atom_structure(atom.wrapped_atom, visited, output) << "]"
           # PARG state atoms: their slot/value/arm payload distinguishes
           # the wire JSON; without it every state-atom grammar shared one
-          # structure hash and GRAMMAR_CACHE served a stale grammar
+          # structure hash and grammar_cache served a stale grammar
           # (parsanol-rs#1001).
           when Parsanol::Atoms::StateSet
             output << "[:state_set, " << atom.slot.to_s.inspect << ", " << atom.value.inspect << ", "

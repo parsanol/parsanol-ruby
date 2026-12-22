@@ -66,8 +66,8 @@ RSpec.describe "VM program structure-hash cache" do
         expect(Parsanol::VM.program_for(root)).to equal(program)
       end
 
-      programs = Parsanol::VM.instance_variable_get(:@programs)
-      heavy = Parsanol::VM.instance_variable_get(:@heavy)
+      programs = Parsanol::VM.vm_caches[:programs]
+      heavy = Parsanol::VM.vm_caches[:heavy]
       expect(programs.keys).to eq(roots.last(limit))
       expect(heavy.keys).to eq(roots.last(limit))
     end
@@ -108,7 +108,7 @@ RSpec.describe "VM program structure-hash cache" do
       Parsanol::VM.instance_exec do
         clear_program_cache
         key = Parsanol::Native::Parser.public_structure_hash(root)
-        (@programs_by_hash ||= {})[key] = verdict
+        vm_caches[:programs_by_hash][key] = verdict
         program_for(root)
       end
     end
@@ -127,10 +127,10 @@ RSpec.describe "VM program structure-hash cache" do
     states = Parsanol::VM.instance_exec do
       clear_program_cache
       program_for(first_root)
-      first_heavy = @heavy[first_root]
-      first_prone = @last_compile_prone
+      first_heavy = vm_caches[:heavy][first_root]
+      first_prone = vm_caches[:last_compile_prone]
       program_for(fresh_root)
-      [first_heavy, first_prone, @heavy[fresh_root]]
+      [first_heavy, first_prone, vm_caches[:heavy][fresh_root]]
     end
 
     expect(states).to eq([true, true, true])

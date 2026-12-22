@@ -71,6 +71,9 @@ module Parsanol
     (0xC2..0xDF).each { |b| CHAR_WIDTH[b] = 2 }
     (0xE0..0xEF).each { |b| CHAR_WIDTH[b] = 3 }
     (0xF0..0xF4).each { |b| CHAR_WIDTH[b] = 4 }
+    # Ractor: a constant holding a mutable object cannot be accessed
+    # from a non-main Ractor (Ractor::IsolationError).
+    CHAR_WIDTH.freeze
 
     MAX_PACK_LEN = (1 << 20) - 1
     FRAME_STRIDE = 4 # count, end_pos, rbase, min
@@ -140,8 +143,20 @@ module Parsanol
       # grammar another grammar's program. Holding the object as the
       # key does pin the grammar while cached — bounded by
       # PROGRAM_CACHE_LIMIT, FIFO eviction.
-      @programs = {}.compare_by_identity
-      @heavy = {}.compare_by_identity
+      # Per-Ractor program caches: module instance variables cannot be
+      # set from a non-main Ractor (Ractor::IsolationError), so each
+      # Ractor keeps its own copy of every cache.
+      def vm_caches
+        Parsanol::RactorSupport.fetch(:vm_caches) do
+          {
+            programs: {}.compare_by_identity,
+            programs_by_hash: {},
+            heavy: {}.compare_by_identity,
+            heavy_by_hash: {},
+            last_compile_prone: nil,
+          }
+        end
+      end
 
       # Cached compile keyed by root-atom object identity. Atoms are
       # effectively immutable once constructed; nil caches grammars the
@@ -152,7 +167,7 @@ module Parsanol
       # attempt entirely — the interpreter result is identical.
       def program_for(atom)
         root = atom.is_a?(Parsanol::Parser) ? atom.root : atom
-        cache = (@programs ||= {}.compare_by_identity)
+        cache = vm_caches[:programs]
         cached = cache[root]
         return nil if cached.equal?(:fallback)
         return cached if key?(cache, root)
@@ -165,7 +180,7 @@ module Parsanol
         # the native grammar cache uses — lets equivalent grammars
         # share the compiled program; identity stays as the fast
         # first level.
-        hashed = (@programs_by_hash ||= {})
+        hashed = vm_caches[:programs_by_hash]
         hash_key = begin
           Parsanol::Native::Parser.public_structure_hash(root)
         rescue NotImplementedError
@@ -178,9 +193,9 @@ module Parsanol
           # The shared program's compile-time analysis (heavy-memo
           # seeding) covered this structure; the fresh root inherits
           # it so its first parse memoizes like the original's.
-          if @heavy_by_hash&.[](hash_key)
-            (@heavy ||= {}.compare_by_identity)[root] = true
-            trim_cache(@heavy)
+          if vm_caches[:heavy_by_hash][hash_key]
+            vm_caches[:heavy][root] = true
+            trim_cache(vm_caches[:heavy])
           end
           cache[root] = shared
           trim_cache(cache)
@@ -192,7 +207,7 @@ module Parsanol
         # never select — falls back to the interpreter, the source of
         # truth. The interpreter resolves such entities lazily, so an
         # unselected branch simply never raises.
-        @last_compile_prone = nil
+        vm_caches[:last_compile_prone] = nil
         program =
           begin
             compile(atom)
@@ -210,7 +225,7 @@ module Parsanol
         # both the verdict and the heavy-memo seed naturally.
         if hash_key && program.is_a?(Array)
           hashed[hash_key] = program
-          (@heavy_by_hash ||= {})[hash_key] = @last_compile_prone
+          vm_caches[:heavy_by_hash][hash_key] = vm_caches[:last_compile_prone]
           trim_hashed_cache(hashed)
         end
         trim_cache(cache)
@@ -223,8 +238,8 @@ module Parsanol
       # Marks a grammar as VM-incompatible after a runtime failure.
       def disable_for!(atom)
         root = atom.is_a?(Parsanol::Parser) ? atom.root : atom
-        (@programs ||= {}.compare_by_identity)[root] = :fallback
-        trim_cache(@programs)
+        vm_caches[:programs][root] = :fallback
+        trim_cache(vm_caches[:programs])
       end
 
       def key?(cache, key) # rubocop:disable Naming/PredicateMethod -- mirrors Hash#key?
@@ -232,10 +247,11 @@ module Parsanol
       end
 
       def clear_program_cache
-        @programs&.clear
-        @programs_by_hash&.clear
-        @heavy&.clear
-        @heavy_by_hash&.clear
+        caches = vm_caches
+        caches[:programs].clear
+        caches[:programs_by_hash].clear
+        caches[:heavy].clear
+        caches[:heavy_by_hash].clear
       end
 
       # FIFO eviction past the cache limit.
@@ -292,10 +308,10 @@ module Parsanol
         # store can read it after this compile; program_for resets it
         # first, so a raised NotImplementedError cannot smear the
         # previous grammar's proneness onto this one.
-        @last_compile_prone = compiler.backtracking_prone
-        if @last_compile_prone
-          (@heavy ||= {}.compare_by_identity)[root] = true
-          trim_cache(@heavy)
+        vm_caches[:last_compile_prone] = compiler.backtracking_prone
+        if vm_caches[:last_compile_prone]
+          vm_caches[:heavy][root] = true
+          trim_cache(vm_caches[:heavy])
         end
 
         compiler.to_program
@@ -427,7 +443,7 @@ module Parsanol
       # interpreter.
       def run_for(atom, program, input, consume_all)
         root = atom.is_a?(Parsanol::Parser) ? atom.root : atom
-        heavy = (@heavy ||= {}.compare_by_identity)
+        heavy = vm_caches[:heavy]
         if heavy[root]
           result = Executor.new(program, input, consume_all,
                                 memoize: true,

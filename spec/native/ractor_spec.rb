@@ -3,12 +3,30 @@
 require "spec_helper"
 require "parsanol"
 require "parsanol/native"
+require "parsanol/parg"
+require "json"
+require "open3"
+require "rbconfig"
 
 # Ruby's Windows Ractor support is experimental and the parallel
 # take/value path hangs there (ruby/ruby scheduler, not the native
 # parse — unix 4.0 passes). Gate the specs to non-Windows.
 WINDOWS = /mingw|mswin|windows/.match?(Gem::Platform.local.os) || false
 
+# Ractor safety (parsanol-ruby Ractor support).
+#
+# Ruby Ractors isolate mutable state: a non-main Ractor cannot share a
+# mutable object through a constant, cannot access class variables and
+# cannot set a class/module instance variable. The library's lazy
+# caches (grammar caches, symbol caches, availability flags, VM
+# program caches) are per-Ractor (Parsanol::RactorSupport) and the
+# extension declares itself Ractor-safe (rb_ext_ractor_safe).
+#
+# The grammar DSL defines rule methods from Procs (define_method), and
+# Ruby binds such a method to the Ractor that created the Proc — a
+# Parser class must therefore be defined inside the Ractor that parses
+# with it (or parsing must go through a Rust grammar handle, as the
+# first examples do).
 RSpec.describe "Parsanol::Native Ractor safety",
                if: RUBY_ENGINE == "ruby" && defined?(Ractor) && !WINDOWS do
   let(:grammar) do
@@ -25,6 +43,8 @@ RSpec.describe "Parsanol::Native Ractor safety",
   def ractor_result(ractor)
     ractor.respond_to?(:value) ? ractor.value : ractor.take
   end
+
+  before { Parsanol::Native.available? }
 
   it "parses from a non-main Ractor" do
     handle = Parsanol::Native::Parser.grammar_handle(grammar)
@@ -48,5 +68,99 @@ RSpec.describe "Parsanol::Native Ractor safety",
     end
 
     expect(results).to all(eq(reference))
+  end
+
+  it "parses a grammar defined inside the Ractor (native engine)" do
+    ractor = Ractor.new(input) do |inp|
+      parser = Class.new(Parsanol::Parser) do
+        rule(:line) { str("x") >> match("[0-9]").repeat(1) >> str("\n") }
+        rule(:doc) { line.repeat(1) }
+        root(:doc)
+      end
+      parser.new.parse(inp).to_s
+    end
+
+    expect(ractor_result(ractor)).to eq(input)
+  end
+
+  it "parses through the Ruby VM engine inside a Ractor" do
+    ractor = Ractor.new(input) do |inp|
+      parser = Class.new(Parsanol::Parser) do
+        rule(:line) { str("x") >> match("[0-9]").repeat(1) >> str("\n") }
+        rule(:doc) { line.repeat(1) }
+        root(:doc)
+      end
+      parser.new.parse(inp, mode: :ruby).to_s
+    end
+
+    expect(ractor_result(ractor)).to eq(input)
+  end
+
+  it "parses correctly across parallel Ractors through the Ruby VM engine" do
+    results = Array.new(4) do
+      ractor = Ractor.new(input) do |inp|
+        parser = Class.new(Parsanol::Parser) do
+          rule(:line) { str("x") >> match("[0-9]").repeat(1) >> str("\n") }
+          rule(:doc) { line.repeat(1) }
+          root(:doc)
+        end
+        parser.new.parse(inp, mode: :ruby).to_s
+      end
+      ractor_result(ractor)
+    end
+
+    expect(results).to all(eq(input))
+  end
+
+  it "parses a PARG artifact inside a Ractor" do
+    source = <<~PARG
+      grammar RactorDemo version "1.0.0" edition 2 {
+        sp = *( %x20 )
+        main = sp 1*( %x30-39 ) sp
+        entry main: main
+      }
+    PARG
+    document = Parsanol::PARG::Parser.new(source).parse
+    envelope = Parsanol::PARG::Compiler.compile(document).envelope
+    artifact_json = JSON.generate(envelope)
+
+    ractor = Ractor.new(artifact_json) do |json|
+      artifact = Parsanol::PARG::Artifact.from_json(json)
+      artifact.parse("main", "  42  ").to_s
+    end
+
+    expect(ractor_result(ractor)).to eq("  42  ")
+  end
+
+  it "surfaces ParseFailed from a Ractor" do
+    ractor = Ractor.new do
+      parser = Class.new(Parsanol::Parser) do
+        rule(:num) { match("[0-9]").repeat(1) }
+        root(:num)
+      end
+      begin
+        parser.new.parse("abc")
+        "accepted"
+      rescue Parsanol::ParseFailed
+        "ParseFailed"
+      end
+    end
+
+    expect(ractor_result(ractor)).to eq("ParseFailed")
+  end
+
+  it "settles native availability from a cold Ractor in a fresh process" do
+    lib = File.expand_path("../../lib", __dir__)
+    script = <<~RUBY
+      $LOAD_PATH.unshift(#{lib.inspect})
+      require "parsanol"
+      require "parsanol/native"
+      r = Ractor.new { Parsanol::Native.available? }
+      puts r.respond_to?(:value) ? r.value : r.take
+    RUBY
+    out, status = Open3.capture2e(RbConfig.ruby, "-e", script)
+
+    expect(status).to be_success
+    expect(out).to include("true")
   end
 end

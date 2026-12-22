@@ -349,7 +349,9 @@ module Parsanol
       Parsanol::Native::Parser.grammar_handle(root)
       true
     rescue Parsanol::Native::UnsupportedGrammar => e
-      warned = (@@unsupported_warned ||= {})
+      # Per-Ractor: class variables cannot be accessed from a non-main
+      # Ractor (Ractor::IsolationError).
+      warned = Parsanol::RactorSupport.fetch(:unsupported_warned) { {} }
       unless warned.key?(e.message)
         warned[e.message] = true
         warn "parsanol: parsing with the Ruby engine (#{e.message})"

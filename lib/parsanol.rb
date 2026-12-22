@@ -42,6 +42,9 @@ module Parsanol
   # The PARG grammar language (text source -> checksummed artifact).
   autoload :PARG, "parsanol/parg"
 
+  # Ractor-isolation helpers for the library's lazy caches.
+  autoload :RactorSupport, "parsanol/ractor_support"
+
   # Machine-readable parse diagnostics (parsanol-ruby#646).
   autoload :ParseDiagnostic, "parsanol/parse_diagnostic"
 
@@ -117,8 +120,12 @@ module Parsanol
     # Check if rule optimization is enabled.
     # @return [Boolean]
     def optimize_rules?
-      @optimize_rules = false if @optimize_rules.nil?
-      @optimize_rules
+      return @optimize_rules unless @optimize_rules.nil?
+
+      # Ractors: a non-main Ractor may not set a class instance
+      # variable — the default is false, return it there.
+      @optimize_rules = false if Parsanol::RactorSupport.main_ractor?
+      false
     end
 
     # Define a named grammar rule. Creates a method that returns an Entity atom.
