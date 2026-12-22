@@ -556,6 +556,11 @@ module Parsanol
           rescue LoadError
             :unavailable
           end
+        rescue StandardError => e
+          raise unless defined?(Ractor::IsolationError) &&
+            e.is_a?(Ractor::IsolationError)
+
+          :unavailable
         end
         # Ractors: a non-main Ractor may not set a module's instance
         # variable; the require above is idempotent, so the Ractor
@@ -579,3 +584,9 @@ module Parsanol
     end
   end
 end
+
+# Resolve the extension on the main Ractor when parsanol/native is loaded
+# there: requiring a native extension from a non-main Ractor is an
+# IsolationError on older Rubies, so a cold worker can only observe the
+# cached state.
+Parsanol::Native.available? if Parsanol::RactorSupport.main_ractor?

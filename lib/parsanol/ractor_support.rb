@@ -27,6 +27,29 @@ module Parsanol
       ::Ractor.current.equal?(::Ractor.main)
     end
 
+    # Deep-freeze +value+ and mark it shareable for non-main Ractors.
+    def shareable_value(value)
+      return value unless defined?(::Ractor)
+
+      ::Ractor.make_shareable(value)
+    end
+
+    # Make +block+ shareable so a method defined from it can be called
+    # from non-main Ractors. Falls back to +block+ when the block itself
+    # references unshareable state (or there is no Ractor).
+    def shareable_proc(block)
+      return block unless defined?(::Ractor)
+
+      ::Ractor.make_shareable(block)
+    rescue StandardError
+      block
+    end
+
+    # Define a method whose defining Proc is shareable.
+    def define_shareable_method(target, name, &block)
+      target.define_method(name, shareable_proc(block))
+    end
+
     # The per-Ractor key/value store.
     def store
       Thread.current[STORE_KEY] ||= {}

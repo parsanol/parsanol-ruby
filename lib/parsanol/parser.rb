@@ -49,7 +49,7 @@ module Parsanol
       def root(rule_name)
         # Remove any existing root method before redefining
         undef_method :root if method_defined?(:root)
-        define_method(:root) do
+        Parsanol::RactorSupport.define_shareable_method(self, :root) do
           atom = __send__(rule_name)
           skip_name = self.class.skip_rule_name
           if skip_name

@@ -211,7 +211,7 @@ module Parsanol
         S Sm Sc Sk So Z Zs Zl Zp C Cc Cf Co Cn
       ].freeze
 
-      BUILTIN_CLASSES = {
+      BUILTIN_CLASSES = Parsanol::RactorSupport.shareable_value({
         "DIGIT" => [[0x30, 0x39]],
         "ALPHA" => [[0x41, 0x5A], [0x61, 0x7A]],
         "ALNUM" => [[0x30, 0x39], [0x41, 0x5A], [0x61, 0x7A]],
@@ -229,7 +229,7 @@ module Parsanol
         "SP" => [[0x20, 0x20]],
         "VCHAR" => [[0x21, 0x7E]],
         "WSP" => [[0x20, 0x20], [0x09, 0x09]],
-      }.freeze
+      }.freeze)
 
       # The portable extension contract (parsanol-ruby#647). `custom`
       # atoms bind a Ruby class that exists only in the Ruby host: the
@@ -271,20 +271,20 @@ module Parsanol
       # engine's own Unicode table version, the U3 caveat). `\w` is the
       # UTS#18 word set (Alphabetic + M + Nd + Pc + Join_Control), so
       # combining marks stay inside a word run.
-      UNICODE_SHORTHANDS = {
+      UNICODE_SHORTHANDS = Parsanol::RactorSupport.shareable_value({
         "w" => '[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]',
         "W" => '[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]',
         "d" => '[\p{Nd}]',
         "D" => '[^\p{Nd}]',
         "s" => '[\p{White_Space}]',
         "S" => '[^\p{White_Space}]',
-      }.freeze
+      }.freeze)
 
       # Named character classes (`%c{name}`): documented Unicode sets,
       # emitted as the same property-based patterns the shorthands use.
       # `<name>` is the class name, not a general category (`%p{L}` is
       # the category form).
-      NAMED_CLASSES = {
+      NAMED_CLASSES = Parsanol::RactorSupport.shareable_value({
         "word" => UNICODE_SHORTHANDS["w"],
         "digit" => UNICODE_SHORTHANDS["d"],
         "space" => UNICODE_SHORTHANDS["s"],
@@ -304,7 +304,7 @@ module Parsanol
         "xdigit" => "[0-9A-Fa-f]",
         "ascii" => '[\x00-\x7f]',
         "any" => '[\x00-\u{10ffff}]',
-      }.freeze
+      }.freeze)
 
       # enforce_tests: false builds the envelope even when the in-file
       # tests fail, so `parg test --json` can report the structured
