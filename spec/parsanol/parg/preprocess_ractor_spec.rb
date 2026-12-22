@@ -42,6 +42,10 @@ RSpec.describe "PARG preprocess operations in Ractors" do
 
   before do
     skip "Ractor is required" unless defined?(Ractor) && Ractor.respond_to?(:new)
+
+    # Ruby < 3.4 cannot autoload a constant inside a non-main Ractor:
+    # resolve Preprocess here on the main Ractor first.
+    Parsanol::PARG::Preprocess
   end
 
   it "applies the built-in operations in a worker Ractor" do
