@@ -83,6 +83,11 @@ module Parsanol
         # available. The require is idempotent; the per-Ractor memo lives
         # in #availability_state.
         def probe_extension_loaded
+          # The extension's definitions are on Native once loaded (normally on
+          # the main Ractor); avoid requiring from a non-main Ractor, where
+          # RubyGems' activation monitor is not shareable on older Rubies.
+          return Parsanol::Native.is_available if Parsanol::Native.respond_to?(:is_available)
+
           # Try versioned path first (released gem), then non-versioned (local dev)
           ruby_version = RUBY_VERSION.split(".").take(2).join(".")
           begin
@@ -96,6 +101,11 @@ module Parsanol
           end
           Parsanol::Native.is_available
         rescue LoadError
+          false
+        rescue StandardError => e
+          raise unless defined?(Ractor::IsolationError) &&
+            e.is_a?(Ractor::IsolationError)
+
           false
         end
 
