@@ -23,11 +23,9 @@ RSpec.describe "Parsanol parser DSL in Ractors" do
     result = ractor_value(Ractor.new do
       parser = RactorDslSpecProbe::Grammar.new
       ["a", "b", "z"].map do |input|
-        begin
-          [:ok, parser.parse(input).to_s]
-        rescue Parsanol::ParseFailed
-          [:rejected, input.to_s]
-        end
+        [:ok, parser.parse(input).to_s]
+      rescue Parsanol::ParseFailed
+        [:rejected, input.to_s]
       end
     end)
 
