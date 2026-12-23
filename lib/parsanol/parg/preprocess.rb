@@ -43,12 +43,13 @@ module Parsanol
           operation.call(step, value, source)
         end
 
-        # The custom operations registered through {register}, per Ractor:
-        # a Proc cannot cross the Ractor boundary, so each Ractor sees
-        # only what it registered itself (the built-in vocabulary above is
-        # Ractor-visible everywhere).
+        # The custom operations registered through {register}: Context
+        # information (this Ractor's Context), because a Proc cannot
+        # cross the Ractor boundary — each Ractor sees only what it
+        # registered itself (the built-in vocabulary above is global
+        # read-only and shared).
         def operations
-          Parsanol::RactorSupport.fetch(:parg_preprocess_operations) { {} }
+          Parsanol::Context.current.preprocess_operations
         end
 
         def table_lookup(step, value, source)

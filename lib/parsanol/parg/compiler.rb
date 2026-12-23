@@ -1076,6 +1076,14 @@ module Parsanol
         rule_atom_owners[atom]
       end
 
+      # A per-compile memo slot for the (stateless, shareable) lint
+      # strategies: the memo is Context information — it lives with this
+      # compile, never on the global read-only strategy. Public by
+      # contract: the strategies call it on the compiler they are given.
+      def lint_memo(key, &)
+        (@lint_memos ||= {})[key] ||= yield
+      end
+
       private
 
       def walk_atom_owners(atom, current_rule, stack, owners)

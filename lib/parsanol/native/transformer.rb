@@ -49,12 +49,12 @@ module Parsanol
         asts.map { |ast| transform(ast) }
       end
 
-      # Convert string key to symbol with caching (per-Ractor: class
-      # variables cannot be accessed from non-main Ractors).
+      # Convert string key to symbol with caching. The interning cache is
+      # Context information: this Ractor's Context.
       def self.cached_symbol(key)
         return key if key.is_a?(Symbol)
 
-        cache = Parsanol::RactorSupport.fetch(:symbol_cache) { {} }
+        cache = Parsanol::Context.current.symbol_cache
         cache[key] ||= key.to_sym
       end
 

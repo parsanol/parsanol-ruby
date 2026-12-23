@@ -356,6 +356,11 @@ require "parsanol/version"
 # Ractors. The file is tiny.
 require "parsanol/ractor_support"
 
+# The runtime Context (the Ractor law's mutable half — global read-only
+# content is shared, Context information is not): eager for the same
+# reason — every Ractor reaches its own Context on first use.
+require "parsanol/context"
+
 # Load lazily via autoload (entries live in the file that owns each
 # constant's namespace): `require "parsanol"` is on every consumer's hot
 # path, and the eager require chain cost ~0.9s before the first line of

@@ -41,6 +41,10 @@ module Parsanol
   class Transform
     include Parsanol
 
+    # The tree-transformation bindings context (Parsanol::Context itself
+    # is the Ractor runtime Context).
+    autoload :Context, "parsanol/transform/context"
+
     # Class-level rule definition for subclass inheritance.
     class << self
       include Parsanol
