@@ -1,17 +1,20 @@
 # frozen_string_literal: true
 
 module Parsanol
-  # Ractor-isolation support for the library's process-level caches.
+  # Ractor-isolation support: the sharing half of the Context law
+  # (`shareable_value` / `shareable_proc`) plus the legacy key-based
+  # facade over the running Ractor's Context (Parsanol::Context).
   #
   # Ruby Ractors forbid sharing a mutable object through a constant,
   # accessing class variables, and setting a class/module instance
-  # variable from a non-main Ractor. The library's lazy memos (grammar
-  # caches, symbol caches, availability flags, VM program caches) live
-  # in per-Ractor storage instead: Thread.current[] is isolated per
-  # Ractor (and per Fiber), so every Ractor gets a private copy and no
-  # mutable state crosses a Ractor boundary.
+  # variable from a non-main Ractor. GLOBAL READ-ONLY content is built
+  # at load, frozen and shared; CONTEXT information (the lazy memos:
+  # grammar caches, symbol caches, availability flags, VM program
+  # caches) lives in `Context.current` — one Context per Ractor,
+  # never shared.
   module RactorSupport
-    # Key for the per-Ractor bag in Thread.current[].
+    # Key for the per-Ractor bag in Thread.current[]. (Legacy:
+    # `Context` owns the mutable state now.)
     STORE_KEY = :parsanol_ractor_local
 
     module_function
@@ -56,14 +59,11 @@ module Parsanol
     end
 
     # The value stored under +key+, computing and storing it with the
-    # block on first access. The block result must live in this Ractor
-    # (no Ractor-shareable requirement on values computed and read
-    # there).
-    def fetch(key)
-      s = store
-      return s[key] if s.key?(key)
-
-      s[key] = yield
+    # block on first access. Backed by the running Ractor's Context
+    # (`Context.current.bag`); named Context accessors are the
+    # preferred form for new code.
+    def fetch(key, &)
+      Context.current.bag(key, &)
     end
   end
 end

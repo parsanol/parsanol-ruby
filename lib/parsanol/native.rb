@@ -235,9 +235,8 @@ module Parsanol
       # grammar identity — the scan walks the atom tree once.
       def native_expressible?(grammar)
         root = grammar.is_a?(Parsanol::Parser) ? grammar.root : grammar
-        # Per-Ractor cache: a non-main Ractor may not set a module's
-        # instance variables (Ractor::IsolationError).
-        cache = Parsanol::RactorSupport.fetch(:native_expressible) { {}.compare_by_identity }
+        # The verdicts are Context information: this Ractor's Context.
+        cache = Parsanol::Context.current.native_expressible
         cache.fetch(root) do
           expressible = !contains_inexpressible?(root, {}.compare_by_identity)
           cache[root] = expressible

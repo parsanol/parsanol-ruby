@@ -143,19 +143,12 @@ module Parsanol
       # grammar another grammar's program. Holding the object as the
       # key does pin the grammar while cached — bounded by
       # PROGRAM_CACHE_LIMIT, FIFO eviction.
-      # Per-Ractor program caches: module instance variables cannot be
-      # set from a non-main Ractor (Ractor::IsolationError), so each
-      # Ractor keeps its own copy of every cache.
+      # Compiled programs are Context information: `Context.current`
+      # — one Context per Ractor (and Fiber), so a non-main Ractor never
+      # writes a module instance variable (Ractor::IsolationError) and no
+      # cache is shared across Ractors.
       def vm_caches
-        Parsanol::RactorSupport.fetch(:vm_caches) do
-          {
-            programs: {}.compare_by_identity,
-            programs_by_hash: {},
-            heavy: {}.compare_by_identity,
-            heavy_by_hash: {},
-            last_compile_prone: nil,
-          }
-        end
+        Parsanol::Context.current.vm_caches
       end
 
       # Cached compile keyed by root-atom object identity. Atoms are

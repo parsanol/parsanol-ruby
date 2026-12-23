@@ -2,7 +2,7 @@
 
 require "spec_helper"
 
-describe Parsanol::Context do
+describe Parsanol::Transform::Context do
   def context(*args)
     described_class.new(*args)
   end
@@ -36,7 +36,7 @@ describe Parsanol::Context do
     end
 
     it "allows conversion to string" do
-      expect(obj.to_s).to include("Parsanol::Context:0x")
+      expect(obj.to_s).to include("Parsanol::Transform::Context:0x")
     end
 
     context "when the context is enhanced" do

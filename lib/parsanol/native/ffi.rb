@@ -13,10 +13,11 @@ module Parsanol
       end
 
       class << self
+        # The ffi tier's state is Context information: this Ractor's
+        # Context (availability, the bound library, the reusable parse
+        # buffer, the registered grammar handles).
         def state
-          Parsanol::RactorSupport.fetch(:ffi_state) do
-            { available: nil, binding: nil, buffer: nil, handles: {} }
-          end
+          Parsanol::Context.current.ffi_state
         end
 
         def available?

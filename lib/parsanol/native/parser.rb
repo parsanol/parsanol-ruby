@@ -21,21 +21,16 @@ module Parsanol
       # grammar's serialized JSON and Rust handle: a silent wrong
       # native parse).
       #
-      # The caches are Ractor-isolated (see #local_caches): Ractor
-      # isolation forbids sharing a mutable Hash through a constant and
-      # forbids setting a module's instance variables from a non-main
-      # Ractor.
+      # The caches are Context information (the Ractor law): they live in
+      # `Parsanol::Context.current` — one Context per Ractor (and Fiber), so
+      # nothing mutable is shared across Ractors and no module instance
+      # variable is ever written from a non-main Ractor.
 
       class << self
-        # Per-Ractor cache bag. Thread.current[] is isolated per Ractor
-        # (and per Fiber), so every Ractor gets its own grammar caches;
-        # nothing mutable is shared across Ractors.
+        # This Ractor's grammar caches (identity-keyed structure-hash
+        # memo, serialized grammars, Rust-side handles).
         def local_caches
-          Thread.current[:parsanol_native_parser_caches] ||= {
-            grammar_hash: Hash.new.compare_by_identity,
-            grammar: Hash.new,
-            handle: Hash.new,
-          }
+          Parsanol::Context.current.parser_caches
         end
 
         # Identity-keyed memo: root atom object => structure hash.
@@ -54,11 +49,9 @@ module Parsanol
           local_caches[:handle]
         end
 
-        # Availability memo, per Ractor: Thread.current[] is isolated per
-        # Ractor (a non-main Ractor may not set a module's instance
-        # variables — Ractor::IsolationError).
+        # Availability memo, per Ractor's Context.
         def availability_state
-          Parsanol::RactorSupport.fetch(:native_availability) { {} }
+          Parsanol::Context.current.availability
         end
 
         def available?

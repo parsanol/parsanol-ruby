@@ -107,11 +107,9 @@ module Parsanol
       private
 
       # This Ractor's own output-type declarations, keyed by the class
-      # that declared them (Thread.current[] is isolated per Ractor).
+      # that declared them — Context information (Parsanol::Context).
       def local_output_types
-        Parsanol::RactorSupport.fetch(:zero_copy_output_types) do
-          {}.compare_by_identity
-        end
+        Parsanol::Context.current.zero_copy_output_types
       end
     end
 

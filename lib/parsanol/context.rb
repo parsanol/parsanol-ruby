@@ -1,39 +1,105 @@
 # frozen_string_literal: true
 
-# Execution context for tree transformation rules.
-# Provides a clean interface for accessing bound variables within transformation blocks.
-#
-# @example
-#   ctx = Parsanol::Context.new(name: 'Alice', value: 42)
-#   ctx.instance_eval { name }  # => 'Alice'
-#   ctx.instance_eval { @value }  # => 42
-#
-# Inspired by Parslet (MIT License).
 module Parsanol
+  # THE Context — the mutable half of the Ractor architecture law
+  # (owner directive 2026-12-23):
+  #
+  # - **GLOBAL READ-ONLY content is shared.** Tables, registries,
+  #   compiled regexes and the other load-time constants are built once
+  #   at load, frozen (Ractor.make_shareable) and read from every Ractor.
+  #
+  # - **CONTEXT information is not shared.** Caches, handles,
+  #   availability flags, memo tables — everything the library writes
+  #   while it runs — belongs to a Context owned by the Ractor (and
+  #   Fiber) doing the work. A Context crosses a Ractor boundary only
+  #   when that is explicitly useful AND safe (shareable + frozen); by
+  #   default it never does.
+  #
+  # `Context.current` is the Context of the running Ractor:
+  # Thread.current[] is isolated per Ractor and per Fiber, so every
+  # Ractor gets its own Context by construction and no mutable state
+  # leaks across a Ractor boundary. (The tree-transformation bindings
+  # context lives at `Parsanol::Transform::Context`.)
   class Context
-    include Parsanol
-
-    # Creates a new context with the given bindings.
-    # Each binding becomes accessible as both a method and an instance variable.
-    #
-    # @param bindings [Hash] variable name => value pairs
-    def initialize(bindings)
-      bindings.each_pair do |key, val|
-        # Define accessor method on singleton class
-        define_singleton_method(key) { val }
-        # Also set as instance variable for @-style access
-        instance_variable_set("@#{key}", val)
+    class << self
+      # The Context of the running Ractor / Thread / Fiber.
+      def current
+        Thread.current[:parsanol_context] ||= new
       end
     end
 
-    private
+    # The native parser's grammar caches: the identity-keyed
+    # structure-hash memo, structure-hash => serialized grammar JSON and
+    # structure-hash => Rust-side handle.
+    def parser_caches
+      @parser_caches ||= {
+        grammar_hash: {}.compare_by_identity,
+        grammar: {},
+        handle: {},
+      }
+    end
 
-    # Defines a method on the object's singleton class.
-    #
-    # @param name [Symbol, String] method name
-    # @yield block to execute when method is called
-    def define_singleton_method(name, &)
-      singleton_class.define_method(name, &)
+    # The transformer / event-player symbol interning cache.
+    def symbol_cache
+      @symbol_cache ||= {}
+    end
+
+    # The Ruby VM's compiled-program caches (identity- and hash-keyed,
+    # FIFO-capped) plus the last compile-prone mark.
+    def vm_caches
+      @vm_caches ||= {
+        programs: {}.compare_by_identity,
+        programs_by_hash: {},
+        heavy: {}.compare_by_identity,
+        heavy_by_hash: {},
+        last_compile_prone: nil,
+      }
+    end
+
+    # Native availability state (`extension_loaded?` / `available?`).
+    def availability
+      @availability ||= {}
+    end
+
+    # The ffi tier's state: availability, the bound library module, the
+    # reusable parse buffer and the registered grammar handles.
+    def ffi_state
+      @ffi_state ||= { available: nil, binding: nil, buffer: nil, handles: {} }
+    end
+
+    # The batch decoder's decode state.
+    def batch_decoder_state
+      @batch_decoder_state ||= {}
+    end
+
+    # Preprocess operations registered through `Preprocess.register`:
+    # per Ractor, because a Proc cannot cross the Ractor boundary (the
+    # built-in vocabulary is global read-only and shared).
+    def preprocess_operations
+      @preprocess_operations ||= {}
+    end
+
+    # ZeroCopy output-type mappings declared inside THIS Ractor; the
+    # main-Ractor declarations ride the parser class, shareable.
+    def zero_copy_output_types
+      @zero_copy_output_types ||= {}.compare_by_identity
+    end
+
+    # One-shot warnings ("parsing with the Ruby engine because ...").
+    def unsupported_warnings
+      @unsupported_warnings ||= {}
+    end
+
+    # Native-expressibility verdicts, keyed by grammar identity.
+    def native_expressible
+      @native_expressible ||= {}.compare_by_identity
+    end
+
+    # A generic named bag — the storage behind `RactorSupport.fetch`
+    # (named accessors above are the preferred form).
+    def bag(key)
+      @bags ||= {}
+      @bags[key] ||= yield
     end
   end
 end

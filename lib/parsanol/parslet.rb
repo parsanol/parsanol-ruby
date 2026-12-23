@@ -73,7 +73,7 @@ module Parsanol
     Slice = ::Parsanol::Slice
     Source = ::Parsanol::Source
     Pattern = ::Parsanol::Pattern
-    Context = ::Parsanol::Context
+    Context = ::Parsanol::Transform::Context
 
     # Module functions for DSL (delegate to Parsanol)
     module_function

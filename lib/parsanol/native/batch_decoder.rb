@@ -33,8 +33,9 @@ module Parsanol
       TAG_SEQUENCE = 0x0D
 
       class << self
+        # Decode state is Context information: this Ractor's Context.
         def state
-          Parsanol::RactorSupport.fetch(:batch_decoder_state) { {} }
+          Parsanol::Context.current.batch_decoder_state
         end
 
         # Decode a flat u64 array into Ruby AST with Slice objects
