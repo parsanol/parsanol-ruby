@@ -473,9 +473,11 @@ jobs:
   # 4.1.0-preview1 and fail on 4.1.0-preview2 with "incompatible ABI
   # version of binary" — no release job ever loaded the 4.1 binary.
   # setup-ruby's 4.1 resolves to 4.1.0-preview2. While the 4.1 entry is
-  # withheld from RUBY_CC_VERSION (no preview2-capable dock image) this
-  # job asserts the absence and passes; once a 4.1 binary rides the gem
-  # again, a load failure fails the release.
+  # withheld from RUBY_CC_VERSION (no preview2-capable dock image) the
+  # platform gem's required_ruby_version is ">= 3.2, < 4.1.dev", so gem
+  # install refuses it on 4.1 altogether: unpack to inspect whether a 4.1
+  # binary rides the gem; absent passes, present installs on 4.1 and loads
+  # it so an ABI-mismatched binary fails the release.
   smoke-ruby-41:
     name: Smoke test Ruby 4.1 ABI
     needs: build
@@ -494,15 +496,14 @@ jobs:
 
       - name: Load the Ruby 4.1 native binary when the gem carries one
         run: |
-          gem install pkg/parsanol-*.gem --verbose
-          ruby -e '
-            begin
-              require "parsanol/4.1/parsanol_native"
-              puts "Ruby 4.1 native binary loaded"
-            rescue LoadError => e
-              abort "Ruby 4.1 binary present but failed to load: #{e.message}" unless e.message.include?("cannot load such file")
-              puts "no Ruby 4.1 binary in this gem (withheld: no preview2-capable dock image)"
-            end'
+          unpacked=$(mktemp -d)
+          gem unpack pkg/parsanol-*.gem --target "$unpacked"
+          if find "$unpacked" -path '*/lib/parsanol/4.1/parsanol_native.*' | grep -q .; then
+            gem install pkg/parsanol-*.gem --verbose
+            ruby -e 'require "parsanol/4.1/parsanol_native"; puts "Ruby 4.1 native binary loaded"'
+          else
+            echo "no Ruby 4.1 binary in this gem (withheld: no preview2-capable dock image)"
+          fi
 
   release:
     name: Release
