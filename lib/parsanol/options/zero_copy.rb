@@ -49,10 +49,21 @@ module Parsanol
     end
 
     module ClassMethods
+      # The no-types default: frozen (shareable) so a non-main Ractor can
+      # read it without an isolation error (parsanol-ruby#705).
+      EMPTY_OUTPUT_TYPES = {}.freeze
+
       # Define output type mapping for zero-copy construction
       #
       # This tells the Rust parser which Ruby classes to instantiate
       # for each named capture in the grammar.
+      #
+      # The mapping is stored shareable (frozen) so a non-main Ractor
+      # reading it (output_types / output_types_for_ffi) does not hit a
+      # Ractor::IsolationError on the class instance variable; a mapping
+      # declared inside a non-main Ractor (which may not write class
+      # instance variables, parsanol-ruby#705) lands in that Ractor's own
+      # store instead.
       #
       # @param types [Hash] Mapping of rule names to Ruby classes
       # @example
@@ -62,8 +73,15 @@ module Parsanol
       #     expr: Calculator::Expr
       #   )
       def output_types(types = nil)
-        @output_types = types if types
-        @output_types ||= {}
+        if types
+          shareable = Parsanol::RactorSupport.shareable_value(types)
+          if Parsanol::RactorSupport.main_ractor?
+            @output_types = shareable
+          else
+            local_output_types[self] = shareable
+          end
+        end
+        @output_types || local_output_types[self] || EMPTY_OUTPUT_TYPES
       end
 
       # Define a single output type mapping
@@ -73,7 +91,8 @@ module Parsanol
       # @example
       #   output_type :number, Calculator::Number
       def output_type(rule_name, ruby_class)
-        output_types[rule_name.to_sym] = ruby_class
+        output_types(output_types.merge(rule_name.to_sym => ruby_class))
+        ruby_class
       end
 
       # Get output types as a hash suitable for FFI
@@ -82,6 +101,16 @@ module Parsanol
       def output_types_for_ffi
         output_types.transform_keys(&:to_s).transform_values do |klass|
           klass.is_a?(Class) ? klass.name : klass.to_s
+        end
+      end
+
+      private
+
+      # This Ractor's own output-type declarations, keyed by the class
+      # that declared them (Thread.current[] is isolated per Ractor).
+      def local_output_types
+        Parsanol::RactorSupport.fetch(:zero_copy_output_types) do
+          {}.compare_by_identity
         end
       end
     end

@@ -75,11 +75,16 @@ module Parsanol
       self.class.new(@byte_position, content + other.to_s, @input)
     end
 
-    # Lazy line/column — computed once and cached.
+    # Lazy line/column — computed once and cached on a mutable slice. A
+    # shareable (frozen) slice reached from another Ractor cannot memoize
+    # into the instance variable (parsanol-ruby#705), so it recomputes.
     def line_and_column
       raise ArgumentError, "Line/column requires input" unless @input
+      return @line_and_column if @line_and_column
 
-      @line_and_column ||= compute_line_and_column
+      computed = compute_line_and_column
+      @line_and_column = computed unless frozen?
+      computed
     end
 
     # Conversions
