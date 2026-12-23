@@ -52,6 +52,11 @@ module Parsanol
             raise Parsanol::Native::UnsupportedGrammar,
                   "dynamic atoms are not supported in non-main Ractors"
           end
+          unless Parsanol::Native::Parser.extension_loaded?
+            raise Parsanol::Native::UnsupportedGrammar,
+                  "dynamic atoms require the native extension: the ffi tier does " \
+                  "not implement callback registration (#701)"
+          end
 
           # Register with Rust FFI
           ffi_id = Native.register_callback(@next_id,

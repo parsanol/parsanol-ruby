@@ -272,18 +272,20 @@ jobs:
         with:
           ruby-version: "3.4"
 
-      # Ruby 4.1 platform gems: rb_sys 0.9.130 pins rake-compiler-dock 1.12.0,
-      # whose cross-rubies map and image have no Ruby 4.1. The rc2 dock image
-      # is published in the rbsys/* repositories as
-      # `docker-rake-compiler-dock-1.13` and carries 4.1.0. Pass its ruby set
-      # via RUBY_CC_VERSION, which rb-sys-dock reads directly when
-      # --ruby-versions is omitted (the --ruby-versions resolver would read
-      # the pinned 1.12.0 map and reject 4.1), and select the image with tag.
-      # Drop this when a stable rb_sys ships a 4.1-capable dock.
+      # Ruby 4.1 platform gems are withheld (ruby#701): docker-rake-compiler-dock-1.13
+      # carries 4.1.0-preview1, whose binary ABI is incompatible with 4.1.0-preview2
+      # (LoadError: incompatible ABI version of binary). No rbsys/* image carries
+      # preview2. Restore `4.1.0:` in RUBY_CC_VERSION when an image built against
+      # preview2 (or 4.1.0 final) exists; smoke-ruby-4.1 loads the 4.1 binary as
+      # soon as one rides the gem again.
+      # rb_sys 0.9.130 pins rake-compiler-dock 1.12.0, whose cross-rubies map
+      # and image have no Ruby 4.1: pass the ruby set via RUBY_CC_VERSION, which
+      # rb-sys-dock reads directly when --ruby-versions is omitted, and select
+      # the image with tag.
       - uses: oxidize-rb/actions/cross-gem@v1
         env:
           PARSANOL_VENDOR_CDYLIB: "1"
-          RUBY_CC_VERSION: "4.1.0:4.0.7:3.4.11:3.3.12:3.2.11"
+          RUBY_CC_VERSION: "4.0.7:3.4.11:3.3.12:3.2.11"
         id: cross-gem
         with:
           platform: ${{ matrix.ruby-platform }}
@@ -466,9 +468,45 @@ jobs:
           gem install pkg/parsanol-*.gem --verbose
           ruby .github/scripts/test_installed_gem.rb
 
+  # Smoke test the Ruby 4.1 native binary when the gem carries one
+  # (ruby#701/#704): the 1.8.20.5-.7 4.1 binaries were built against
+  # 4.1.0-preview1 and fail on 4.1.0-preview2 with "incompatible ABI
+  # version of binary" — no release job ever loaded the 4.1 binary.
+  # setup-ruby's 4.1 resolves to 4.1.0-preview2. While the 4.1 entry is
+  # withheld from RUBY_CC_VERSION (no preview2-capable dock image) this
+  # job asserts the absence and passes; once a 4.1 binary rides the gem
+  # again, a load failure fails the release.
+  smoke-ruby-4.1:
+    name: Smoke test Ruby 4.1 ABI
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.1"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cross-gem-x86_64-linux
+          path: pkg/
+
+      - name: Load the Ruby 4.1 native binary when the gem carries one
+        run: |
+          gem install pkg/parsanol-*.gem --verbose
+          ruby -e '
+            begin
+              require "parsanol/4.1/parsanol_native"
+              puts "Ruby 4.1 native binary loaded"
+            rescue LoadError => e
+              abort "Ruby 4.1 binary present but failed to load: #{e.message}" unless e.message.include?("cannot load such file")
+              puts "no Ruby 4.1 binary in this gem (withheld: no preview2-capable dock image)"
+            end'
+
   release:
     name: Release
-    needs: [prepare-version, build, stub-x64-mingw32, smoke-linux, smoke-linux-arm, smoke-macos-arm, smoke-macos-intel, smoke-windows, smoke-windows-arm]
+    needs: [prepare-version, build, stub-x64-mingw32, smoke-linux, smoke-linux-arm, smoke-macos-arm, smoke-macos-intel, smoke-windows, smoke-windows-arm, smoke-ruby-4.1]
     if: needs.prepare-version.outputs.release == 'true'
     runs-on: ubuntu-22.04
     steps:
