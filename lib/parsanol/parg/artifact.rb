@@ -202,7 +202,6 @@ module Parsanol
         else
           verify_checksum!
         end
-        @compiler = nil
       end
 
       def version = @envelope["version"]
@@ -831,8 +830,8 @@ module Parsanol
             raise ArtifactError, "unknown entry #{entry_name.inspect}"
           end
 
-          @capture_paths ||= {}
-          @capture_paths[entry_name] ||=
+          derived[:capture_paths] ||= {}
+          derived[:capture_paths][entry_name] ||=
             CapturePaths.for_entry(compiler.document, entry_name)
         end
       end
@@ -895,14 +894,14 @@ module Parsanol
       end
 
       def table_rows(name)
-        @table_cache ||= {}
-        return @table_cache[name] if @table_cache.key?(name)
+        cache = derived[:table_cache] ||= {}
+        return cache[name] if cache.key?(name)
 
         declared = @envelope["tables"].fetch(name) do
           raise ArtifactError, "artifact does not declare table #{name.inspect}"
         end
         if declared.is_a?(Hash) && declared.key?("rows")
-          return @table_cache[name] = declared["rows"]
+          return cache[name] = declared["rows"]
         end
 
         file = declared
@@ -914,7 +913,7 @@ module Parsanol
                when Array then raw.map { |row| row.to_h.transform_keys(&:to_s) }
                else raise ArtifactError, "table #{name.inspect} must be a map or array"
                end
-        @table_cache[name] = rows
+        cache[name] = rows
       end
 
       # The envelope's optional grammar-to-model bindings section
@@ -993,7 +992,8 @@ module Parsanol
         json = stored_grammar_json(entry_name)
         return NOT_STORED unless json
 
-        key = (@stored_handle_keys ||= {})[entry_name] ||= [:artifact_grammar, Object.new].freeze
+        keys = derived[:stored_handle_keys] ||= {}
+        key = keys[entry_name] ||= [:artifact_grammar, Object.new].freeze
         attempts = 0
         begin
           handle = Native::Parser.json_handle(key, json)
@@ -1015,10 +1015,10 @@ module Parsanol
       end
 
       def stored_grammar_json(entry_name)
-        @stored_grammar_json ||= {}
-        return @stored_grammar_json[entry_name] if @stored_grammar_json.key?(entry_name)
+        cache = derived[:stored_grammar_json] ||= {}
+        return cache[entry_name] if cache.key?(entry_name)
 
-        @stored_grammar_json[entry_name] =
+        cache[entry_name] =
           if @packed_source
             require_open!
             # The engine's serialization of the entry's grammar: the wire
@@ -1031,11 +1031,13 @@ module Parsanol
       end
 
       def stored_grammar_usable?
-        return @stored_grammar_usable if defined?(@stored_grammar_usable)
+        state = derived
+        return state[:stored_grammar_usable] if state.key?(:stored_grammar_usable)
 
         # Native.available? loads the extension before the check, so the
-        # answer never depends on whether a parse ran first.
-        @stored_grammar_usable =
+        # answer never depends on whether a parse ran first — and it is
+        # this Ractor's answer, so the memo is this Ractor's (Context).
+        state[:stored_grammar_usable] =
           Native.available? && Native::Parser.extension_loaded? &&
           @envelope["compiler_version"] == Parsanol::VERSION &&
           @envelope.fetch("tables", {}).empty? &&
@@ -1059,7 +1061,7 @@ module Parsanol
       end
 
       def compiler
-        @compiler ||= begin
+        derived[:compiler] ||= begin
           source = @envelope["source"]
           if source.nil?
             raise ArtifactError,
@@ -1088,10 +1090,20 @@ module Parsanol
         end
       end
 
+      # The artifact's derived state is Context information (the Ractor
+      # law): the envelope is global read-only, what the runtime derives
+      # from it is per Ractor — keyed by this artifact in
+      # `Parsanol::Context.current`, so a shareable (frozen) artifact never
+      # takes an instance-variable write.
+      def derived
+        Parsanol::Context.current.artifact_state[self] ||= {}
+      end
+      private :derived
+
       def root_atom(entry_name)
         rule = entry(entry_name).fetch("root")
-        @compiled ||= {}
-        @compiled[rule] ||= compiler.entry_root_atom(rule)
+        compiled = derived[:compiled] ||= {}
+        compiled[rule] ||= compiler.entry_root_atom(rule)
       end
 
       # Whether this artifact was loaded from packed bytes (format v2).

@@ -108,7 +108,10 @@ module Parsanol
 
       # Rendered lazily and memoized on first failure (see initialize).
       def min_error
-        @min_error ||= "Expected at least #{@min} of #{@parslet.inspect}"
+        message = @min_error || "Expected at least #{@min} of #{@parslet.inspect}"
+        # A shareable (frozen) atom cannot take the memo write.
+        @min_error = message unless frozen? || @min_error
+        message
       end
       private :min_error
 

@@ -36,7 +36,10 @@ module Parsanol
       # eagerly is exponential on shared cross-referencing grammars
       # (parsanol-ruby#180 side observation).
       def fail_msg
-        @fail_msg ||= "Failed to match sequence (#{inspect})"
+        message = @fail_msg || "Failed to match sequence (#{inspect})"
+        # A shareable (frozen) atom cannot take the memo write.
+        @fail_msg = message unless frozen? || @fail_msg
+        message
       end
 
       # Appends a parser to this sequence with flattening.

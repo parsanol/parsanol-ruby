@@ -85,6 +85,41 @@ RSpec.describe "Ractor safety: the Context architecture",
       expect(Ractor.shareable?(Parsanol::PARG::Lints.strategies)).to be(true)
     end
 
+    it "shares a transform's class-level rules with a non-main Ractor" do
+      transform = Class.new(Parsanol::Transform) do
+        rule(doc: simple(:d)) { d.to_s }
+      end
+
+      ractor = Ractor.new(transform) { |t| [t.class_rules.size, t.class_rules.frozen?] }
+      expect(ractor_result(ractor)).to eq([1, true])
+    end
+
+    it "reads a FIRST set from a shareable atom in a non-main Ractor" do
+      atom = Parsanol::Atoms::Lookbehind.regex("[[:space:]]")
+      Ractor.make_shareable(atom)
+
+      ractor = Ractor.new(atom) { |shared| shared.first_set.class.name }
+      expect(ractor_result(ractor)).to eq("Set")
+    end
+
+    it "parses from a shareable (frozen) artifact in a non-main Ractor" do
+      source = <<~PARG
+        grammar RactorArtifact version "1" {
+          word = 1*( ALPHA )
+          doc = *( word / " " ) as doc
+          entry document: doc
+        }
+      PARG
+      envelope = Parsanol::PARG::Compiler.compile(Parsanol::PARG::Parser.new(source).parse).envelope
+      artifact = Parsanol::PARG::Artifact.from_json(JSON.generate(envelope))
+      Ractor.make_shareable(artifact)
+
+      ractor = Ractor.new(artifact) do |shared|
+        shared.parse("document", "ab cd", mode: :ruby)[:doc].to_s
+      end
+      expect(ractor_result(ractor)).to eq("ab cd")
+    end
+
     it "compiles and parses a PARG grammar inside a non-main Ractor" do
       source = <<~PARG
         grammar RactorCompile version "1" {

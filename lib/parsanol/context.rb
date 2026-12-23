@@ -95,6 +95,27 @@ module Parsanol
       @native_expressible ||= {}.compare_by_identity
     end
 
+    # FIRST sets, keyed by atom identity: a pure function of the (global
+    # read-only) atom, computed and remembered per Ractor.
+    def first_sets
+      @first_sets ||= {}.compare_by_identity
+    end
+
+    # Per-artifact derived state (the rebuilt compiler, compiled atom
+    # graphs, capture paths, table rows, stored grammar JSON), keyed by
+    # artifact identity: an artifact's envelope is global read-only, what
+    # the runtime derives from it is Context information — each Ractor
+    # derives its own, and a shareable (frozen) artifact never takes an
+    # instance-variable write. Weak-keyed where the runtime has WeakKeyMap
+    # (Ruby >= 3.3) so a dead artifact's entry goes with it.
+    def artifact_state
+      @artifact_state ||= if defined?(::ObjectSpace::WeakKeyMap)
+                            ::ObjectSpace::WeakKeyMap.new
+                          else
+                            {}.compare_by_identity
+                          end
+    end
+
     # A generic named bag — the storage behind `RactorSupport.fetch`
     # (named accessors above are the preferred form).
     def bag(key)

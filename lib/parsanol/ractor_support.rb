@@ -37,6 +37,16 @@ module Parsanol
       ::Ractor.make_shareable(value)
     end
 
+    # Like shareable_value, but a value that cannot be made shareable
+    # (a Proc closing over unshareable state, an object with a self-bound
+    # Proc) stays as it is — usable on the main Ractor only. Sharing is
+    # opt-in per value: only when explicitly useful AND safe.
+    def maybe_shareable(value)
+      shareable_value(value)
+    rescue StandardError
+      value
+    end
+
     # Make +block+ shareable so a method defined from it can be called
     # from non-main Ractors. Falls back to +block+ when the block itself
     # references unshareable state (or there is no Ractor).
