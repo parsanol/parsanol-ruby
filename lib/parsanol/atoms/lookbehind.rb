@@ -14,21 +14,22 @@ module Parsanol
     class Lookbehind < Base
       attr_reader :count, :pattern, :regex_source, :positive
 
-      def initialize(count, pattern, positive: true)
+      def initialize(count, pattern, positive: true, regex_source: nil)
         super()
         @count = count
         @pattern = pattern
-        @regex_source = nil
-        @compiled = nil
+        @regex_source = regex_source
+        # Compiled eagerly: a shareable (frozen) atom may be used from a
+        # non-main Ractor, where `try` must not write instance variables
+        # (parsanol-ruby#705).
+        @compiled = regex_source ? Regexp.new("(?:#{regex_source})\\z") : nil
         @positive = positive
       end
 
       # Class-based flanking guard: +source+ must match the text
       # ending at the position.
       def self.regex(source, positive: true)
-        atom = new(0, "", positive: positive)
-        atom.instance_variable_set(:@regex_source, source)
-        atom
+        new(0, "", positive: positive, regex_source: source)
       end
 
       def regex?
@@ -38,7 +39,6 @@ module Parsanol
       def try(source, context, _consume_all)
         start = source.bytepos
         if regex?
-          @compiled ||= Regexp.new("(?:#{@regex_source})\\z")
           matched = @compiled.match?(source.input.byteslice(0, start))
         else
           behind =
