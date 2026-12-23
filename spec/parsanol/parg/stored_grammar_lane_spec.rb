@@ -29,8 +29,15 @@ RSpec.describe "Artifact stored-grammar lane" do
     Parsanol::PARG::Artifact.new(env, nil, nil)
   end
 
+  # The artifact's derived state (compiler, stored-grammar verdict) is
+  # Context information (the Ractor law): it lives in
+  # Parsanol::Context.current.artifact_state, keyed by the artifact.
+  def derived_state(artifact)
+    Parsanol::Context.current.artifact_state[artifact] ||= {}
+  end
+
   def atom_lane(env)
-    artifact_for(env).tap { |a| a.instance_variable_set(:@stored_grammar_usable, false) }
+    artifact_for(env).tap { |a| derived_state(a)[:stored_grammar_usable] = false }
   end
 
   def outcome(artifact, input)
@@ -42,7 +49,7 @@ RSpec.describe "Artifact stored-grammar lane" do
   it "parses from the stored grammar without rebuilding the atom tree" do
     artifact = artifact_for(envelope)
     expect(artifact.parse("main", "abcd")[:items].to_s).to include("ab")
-    expect(artifact.instance_variable_get(:@compiler)).to be_nil
+    expect(derived_state(artifact)[:compiler]).to be_nil
   end
 
   it "gives the same trees and failures as the atom lane" do
@@ -54,7 +61,7 @@ RSpec.describe "Artifact stored-grammar lane" do
   it "answers a refusal through the atom lane" do
     artifact = artifact_for(envelope)
     expect { artifact.parse("main", "abXX") }.to raise_error(Parsanol::ParseFailed, /char 3/)
-    expect(artifact.instance_variable_get(:@compiler)).not_to be_nil
+    expect(derived_state(artifact)[:compiler]).not_to be_nil
   end
 
   it "re-registers the stored grammar after the native cache is cleared" do

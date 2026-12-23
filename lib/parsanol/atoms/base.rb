@@ -198,7 +198,10 @@ module Parsanol
         # tree through shared references, and an uncached render is
         # exponential on cross-referencing grammars (parsanol-ruby#190).
         # The paren wrapper stays dynamic; the label is read live.
-        text = label || (@to_s_inner_cache ||= to_s_inner(precedence))
+        inner = @to_s_inner_cache || to_s_inner(precedence)
+        # A shareable (frozen) atom cannot take the cache write.
+        @to_s_inner_cache = inner unless frozen? || @to_s_inner_cache
+        text = label || inner
         outer < precedence ? "(#{text})" : text
       end
 

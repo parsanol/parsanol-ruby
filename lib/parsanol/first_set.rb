@@ -23,13 +23,16 @@ module Parsanol
     # - nil elements represent unknown/variable terminals (e.g., any)
     #
     # @return [Set] FIRST set containing terminal atoms or EPSILON
+    # The set is a pure function of the atom (global read-only), so the
+    # memo is Context information: this Ractor's Context, keyed by atom
+    # identity — a shareable atom never takes an instance-variable write.
     def first_set
-      @first_set ||= compute_first_set
+      Parsanol::Context.current.first_sets[self] ||= compute_first_set
     end
 
     # Clear cached FIRST set (useful after grammar modifications)
     def clear_first_set_cache
-      @first_set = nil
+      Parsanol::Context.current.first_sets.delete(self)
     end
 
     protected

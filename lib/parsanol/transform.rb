@@ -45,6 +45,9 @@ module Parsanol
     # is the Ractor runtime Context).
     autoload :Context, "parsanol/transform/context"
 
+    # The no-rules default: frozen (shareable), read from any Ractor.
+    EMPTY_CLASS_RULES = [].freeze
+
     # Class-level rule definition for subclass inheritance.
     class << self
       include Parsanol
@@ -58,7 +61,7 @@ module Parsanol
       # @return [Array] the updated rules list
       #
       def rule(expression, &transformer)
-        class_rules.unshift([Parsanol::Pattern.new(expression), transformer])
+        self.class_rules = [[Parsanol::Pattern.new(expression), transformer]] + class_rules
       end
 
       # Returns all class-level rules defined for this transform.
@@ -66,13 +69,20 @@ module Parsanol
       # @return [Array<Array>] array of [pattern, block] pairs
       #
       def class_rules
-        @class_rules ||= []
+        @class_rules || EMPTY_CLASS_RULES
+      end
+
+      # Writes the class-level rule list. GLOBAL READ-ONLY once the class
+      # body is done: stored shareable when the rules allow it, so a
+      # non-main Ractor can read the transform grammar (the Context law).
+      def class_rules=(rules)
+        @class_rules = Parsanol::RactorSupport.maybe_shareable(rules)
       end
 
       # Ensures subclasses inherit parent rules.
       def inherited(subclass)
         super
-        subclass.instance_variable_set(:@class_rules, class_rules.dup)
+        subclass.class_rules = class_rules.dup
       end
     end
 

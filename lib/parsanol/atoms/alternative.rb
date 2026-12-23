@@ -262,11 +262,15 @@ module Parsanol
       # Lazy so building a large choice never pays inspect costs up front;
       # benign lazy race, same as literal_index
       def choice_error
-        @choice_error ||= if @alternatives.size <= CHOICE_ERROR_DETAIL_LIMIT
-                            "Expected one of #{alternatives_inspect}"
-                          else
-                            "Expected one of #{@alternatives.size} alternatives"
-                          end
+        message = @choice_error ||
+          if @alternatives.size <= CHOICE_ERROR_DETAIL_LIMIT
+            "Expected one of #{alternatives_inspect}"
+          else
+            "Expected one of #{@alternatives.size} alternatives"
+          end
+        # A shareable (frozen) atom cannot take the memo write.
+        @choice_error = message unless frozen? || @choice_error
+        message
       end
 
       # Inspect that survives branches whose own #inspect raises
