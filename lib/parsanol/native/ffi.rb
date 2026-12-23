@@ -86,11 +86,11 @@ module Parsanol
         # HandleEntry (parsed Grammar + engine state) forever, and the
         # map keys are full grammar JSON strings. Evicted handles are
         # released through c_release; a later miss re-registers.
-        def trim_handles(st)
-          while st[:handles].size > ::Parsanol::Native::Parser::CACHE_LIMIT
-            json, handle = st[:handles].first
-            st[:handles].delete(json)
-            st[:binding].c_release(handle)
+        def trim_handles(state)
+          while state[:handles].size > ::Parsanol::Native::Parser::CACHE_LIMIT
+            json, handle = state[:handles].first
+            state[:handles].delete(json)
+            state[:binding].c_release(handle)
           end
         end
 
@@ -119,7 +119,7 @@ module Parsanol
           nil
         end
 
-        def bind_library(path, st) # rubocop:disable Naming/PredicateMethod -- binds and reports success
+        def bind_library(path, state) # rubocop:disable Naming/PredicateMethod -- binds and reports success
           binding_mod = Module.new do
             extend FFI::Library
 
@@ -143,8 +143,8 @@ module Parsanol
           # no-op (unknown handle), so the probe has no side effect.
           probe = binding_mod.c_last_error
           binding_mod.c_release(0)
-          st[:binding] = binding_mod
-          st[:buffer] = nil
+          state[:binding] = binding_mod
+          state[:buffer] = nil
           !probe.nil? || true
         end
 
@@ -152,17 +152,17 @@ module Parsanol
         # the batch lands in a persistent buffer that only grows —
         # steady-state parses allocate nothing. The explicit-length call
         # keeps interior NULs intact.
-        def parse_into(st, handle, input)
-          binding = st[:binding]
+        def parse_into(state, handle, input)
+          binding = state[:binding]
           needed = binding.c_parse_len(handle, input, input.bytesize, nil, 0)
           return needed unless needed.negative?
 
           cap = -needed
-          if st[:buffer].nil? || st[:buffer].total < cap * 8
-            st[:buffer]&.free
-            st[:buffer] = FFI::MemoryPointer.new(:uint64, cap * 2)
+          if state[:buffer].nil? || state[:buffer].total < cap * 8
+            state[:buffer]&.free
+            state[:buffer] = FFI::MemoryPointer.new(:uint64, cap * 2)
           end
-          binding.c_parse_len(handle, input, input.bytesize, st[:buffer], cap)
+          binding.c_parse_len(handle, input, input.bytesize, state[:buffer], cap)
         end
       end
     end
