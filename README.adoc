@@ -22,6 +22,7 @@ While maintaining full API compatibility with Parslet, Parsanol features a compl
 * <<basic-parsing,PEG-based Parser Construction>> - Declarative grammar definition
 * <<error-reporting,Detailed Error Reporting>> - Precise failure location and context
 * <<native-extension,Rust Native Extension>> - **Up to 1300x faster parsing**
+* <<ractor-safety,Ractor Safety>> - Shared read-only content and a per-Ractor Context
 * <<slice-support,Slice Support>> - Source position preservation for linters and IDEs
 * <<transformation,Tree Transformation>> - Pattern-based AST construction
 * <<streaming-builder,Streaming Builder API>> - Single-pass parsing with callbacks
@@ -543,6 +544,50 @@ The Ruby bindings automatically use the best backend for your grammar:
 NOTE: The backend selection is transparent to Ruby users. The parser object automatically uses the optimal backend based on grammar analysis.
 
 For more details on backend selection and grammar analysis, see the https://parsanol.github.io/backends[Parsing Backends documentation].
+
+[[ractor-safety]]
+=== Ractor Safety: the Context Architecture
+
+Parsanol separates its state into two kinds, and the separation is what makes
+it Ractor-safe:
+
+* **GLOBAL READ-ONLY content is shared.** Tables, registries, compiled
+  regexes, and the DSL declarations are built once at load, frozen
+  (`Ractor.make_shareable`), and read from every Ractor.
+* **CONTEXT information is not shared.** Caches, handles, availability
+  flags, memo tables, and per-call derived state live in
+  `Parsanol::Context.current` — one Context per Ractor (and per Fiber) —
+  and cross a Ractor boundary only when that is explicitly useful and
+  safe. A frozen (shareable) object's lazy memos recompute instead of
+  writing.
+
+`Parsanol::Context.current` is the Context of the running Ractor. Its named
+accessors are the caches the library uses at runtime: `parser_caches`,
+`symbol_cache`, `vm_caches`, `availability`, `ffi_state`,
+`batch_decoder_state`, `preprocess_operations`, `zero_copy_output_types`,
+`unsupported_warnings`, `native_expressible`, `first_sets`, and
+`artifact_state` (per-artifact derived state, weak-keyed on Ruby >= 3.3).
+
+The tree-transformation bindings context lives at
+`Parsanol::Transform::Context` (the `Parsanol::Context` name is the runtime
+Context).
+
+[source,ruby]
+----
+# Each Ractor reaches its own Context:
+ractor = Ractor.new { Parsanol::Context.current.symbol_cache }
+ractor.respond_to?(:value) ? ractor.value : ractor.take   # => {}
+
+# A PARG artifact made shareable parses from any Ractor:
+artifact = Parsanol::PARG::Artifact.load("demo.artifact.json")
+Ractor.make_shareable(artifact)
+Ractor.new(artifact) { |a| a.parse("identifier", "iso 12345") }
+----
+
+NOTE: The rule DSL defines methods from Procs, and Ruby binds such a method
+to the Ractor that created the Proc — define a `Parsanol::Parser` class
+inside the Ractor that parses with it (or parse through a grammar handle,
+or through a PARG artifact).
 
 [[captures]]
 == Captures, Scopes, and Dynamic Atoms
