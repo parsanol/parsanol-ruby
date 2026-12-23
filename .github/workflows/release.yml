@@ -276,7 +276,7 @@ jobs:
       # carries 4.1.0-preview1, whose binary ABI is incompatible with 4.1.0-preview2
       # (LoadError: incompatible ABI version of binary). No rbsys/* image carries
       # preview2. Restore `4.1.0:` in RUBY_CC_VERSION when an image built against
-      # preview2 (or 4.1.0 final) exists; smoke-ruby-4.1 loads the 4.1 binary as
+      # preview2 (or 4.1.0 final) exists; smoke-ruby-41 loads the 4.1 binary as
       # soon as one rides the gem again.
       # rb_sys 0.9.130 pins rake-compiler-dock 1.12.0, whose cross-rubies map
       # and image have no Ruby 4.1: pass the ruby set via RUBY_CC_VERSION, which
@@ -476,7 +476,7 @@ jobs:
   # withheld from RUBY_CC_VERSION (no preview2-capable dock image) this
   # job asserts the absence and passes; once a 4.1 binary rides the gem
   # again, a load failure fails the release.
-  smoke-ruby-4.1:
+  smoke-ruby-41:
     name: Smoke test Ruby 4.1 ABI
     needs: build
     runs-on: ubuntu-latest
@@ -506,7 +506,7 @@ jobs:
 
   release:
     name: Release
-    needs: [prepare-version, build, stub-x64-mingw32, smoke-linux, smoke-linux-arm, smoke-macos-arm, smoke-macos-intel, smoke-windows, smoke-windows-arm, smoke-ruby-4.1]
+    needs: [prepare-version, build, stub-x64-mingw32, smoke-linux, smoke-linux-arm, smoke-macos-arm, smoke-macos-intel, smoke-windows, smoke-windows-arm, smoke-ruby-41]
     if: needs.prepare-version.outputs.release == 'true'
     runs-on: ubuntu-22.04
     steps:
