@@ -381,7 +381,15 @@ module Parsanol
       # serializer (Dynamic.register -> Native.register_callback).
       return false unless native_available_for_parse?
 
-      Parsanol::Native::Parser.grammar_handle(root)
+      # The ffi tier (JRuby/TruffleRuby, or an MRI whose platform gem
+      # carries no binary for this Ruby — e.g. Ruby 4.1 before a 4.1
+      # build exists) has no MRI grammar handles: serialize_grammar is
+      # the expressibility check and Native.parse routes to Ffi.parse.
+      if Parsanol::Native::Parser.extension_loaded?
+        Parsanol::Native::Parser.grammar_handle(root)
+      else
+        Parsanol::Native::Parser.serialize_grammar(root)
+      end
       true
     rescue Parsanol::Native::UnsupportedGrammar => e
       # One-shot warnings are Context information: this Ractor's Context.
