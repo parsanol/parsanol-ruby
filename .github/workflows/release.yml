@@ -232,6 +232,7 @@ jobs:
     if: needs.prepare-version.outputs.release == 'true'
     outputs:
       result: ${{ steps.fetch.outputs.result }}
+      platforms: ${{ steps.platforms.outputs.platforms }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -254,6 +255,23 @@ jobs:
           stable-ruby-versions: |
             only: [3.2, 3.3, 3.4, 4.0]
 
+      # ruby#710: publish the glibc linux gems as -linux-gnu. A bare `-linux`
+      # gem also matches a musl host (Gem::Platform#=== treats the unsuffixed
+      # linux platform as compatible with -linux-musl), so Alpine resolved
+      # the glibc build instead of the -linux-musl one. The -gnu suffix
+      # matches only glibc hosts; the musl platform names stay as they are.
+      - name: Name the glibc platforms -linux-gnu
+        id: platforms
+        env:
+          RESULT: ${{ steps.fetch.outputs.result }}
+        run: |
+          echo "platforms=$(jq -c '
+            ."supported-ruby-platforms"
+            | map(if . == "x86_64-linux" then "x86_64-linux-gnu"
+                  elif . == "aarch64-linux" then "aarch64-linux-gnu"
+                  elif . == "arm-linux" then "arm-linux-gnu"
+                  else . end)' <<< "$RESULT")" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build native gems
     needs: [prepare-version, ci-data]
@@ -262,7 +280,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ruby-platform: ${{ fromJSON(needs.ci-data.outputs.result).supported-ruby-platforms }}
+        ruby-platform: ${{ fromJSON(needs.ci-data.outputs.platforms) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -271,6 +289,14 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
+
+      # ruby#710: the rbsys registry publishes no arm-linux-gnu image; the
+      # arm-linux image is the same arm-unknown-linux-gnueabihf toolchain and
+      # its rake-compiler config matches the arm-linux-gnu target name, so
+      # the arm gnu build rides it via RCD_IMAGE.
+      - name: Point the arm-linux-gnu build at the arm-linux image
+        if: matrix.ruby-platform == 'arm-linux-gnu'
+        run: echo "RCD_IMAGE=rbsys/arm-linux:docker-rake-compiler-dock-1.13" >> "$GITHUB_ENV"
 
       # Ruby 4.1 platform gems are withheld (ruby#701): docker-rake-compiler-dock-1.13
       # carries 4.1.0-preview1, whose binary ABI is incompatible with 4.1.0-preview2
@@ -350,7 +376,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: cross-gem-x86_64-linux
+          name: cross-gem-x86_64-linux-gnu
           path: pkg/
 
       - name: Install and test gem
@@ -372,7 +398,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: cross-gem-aarch64-linux
+          name: cross-gem-aarch64-linux-gnu
           path: pkg/
 
       - name: Install and test gem
@@ -491,7 +517,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: cross-gem-x86_64-linux
+          name: cross-gem-x86_64-linux-gnu
           path: pkg/
 
       - name: Load the Ruby 4.1 native binary when the gem carries one
