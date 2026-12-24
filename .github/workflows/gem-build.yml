@@ -63,17 +63,23 @@ jobs:
           platform: ${{ matrix.ruby-platform }}
           ruby-versions: "3.2,3.3,3.4,4.0"
 
+      - name: Label glibc gems as -linux-gnu
+        id: package-gem
+        run: |
+          gem_path="$(ruby .github/scripts/relabel_platform_gem.rb "${{ steps.cross-gem.outputs.gem-path }}")"
+          echo "gem-path=$gem_path" >> "$GITHUB_OUTPUT"
+
       # logifos-ruby#20: a logifos release shipped platform gems with no
       # engine in them, and the smoke jobs install only six of the ten
       # platforms. The same guard rides this train, so the model stays one
       # model.
       - name: Assert both engine tiers ride the gem
-        run: ruby .github/scripts/assert_bundled_engine.rb ${{ steps.cross-gem.outputs.gem-path }}
+        run: ruby .github/scripts/assert_bundled_engine.rb ${{ steps.package-gem.outputs.gem-path }}
 
       - uses: actions/upload-artifact@v4
         with:
           name: cross-gem-${{ matrix.ruby-platform }}
-          path: ${{ steps.cross-gem.outputs.gem-path }}
+          path: ${{ steps.package-gem.outputs.gem-path }}
           if-no-files-found: error
 
   # Smoke test Linux x86_64 gem
