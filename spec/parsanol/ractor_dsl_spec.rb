@@ -34,4 +34,35 @@ RSpec.describe "Parsanol parser DSL in Ractors",
 
     expect(result).to eq([[:ok, "a"], [:ok, "b"], [:rejected, "z"]])
   end
+
+  # ruby#718: a class-level declaration made inside a non-main Ractor
+  # may not write a class instance variable — it lands in the Ractor's
+  # own Context.
+  it "declares skip inside the Ractor" do
+    result = ractor_value(Ractor.new do
+      parser = Class.new(Parsanol::Parser) do
+        rule(:spaces) { match("[ \t]").repeat(1) }
+        rule(:word) { match("[a-z]").repeat(1) }
+        rule(:doc) { word >> str(",") >> word }
+        skip :spaces
+        root :doc
+      end
+      parser.new.parse("alpha , beta").to_s
+    end)
+
+    expect(result).to eq("alpha,beta")
+  end
+
+  it "opts into rule optimization inside the Ractor" do
+    result = ractor_value(Ractor.new do
+      parser = Class.new(Parsanol::Parser) do
+        rule(:letter) { str("a") }
+        root(:letter)
+      end
+      parser.optimize_rules!(true)
+      [parser.optimize_rules?, parser.new.parse("a").to_s]
+    end)
+
+    expect(result).to eq([true, "a"])
+  end
 end

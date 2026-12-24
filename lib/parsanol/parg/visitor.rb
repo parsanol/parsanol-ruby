@@ -5,13 +5,17 @@ module Parsanol
     # Visitor over the PARG IR (OCP): transformations and analyses walk the
     # tree through #visit instead of hand-rolled case statements.
     class Visitor
-      CHILDREN = {
-        lit: [], class: [], category: [], named_class: [], shorthand: [],
-        boundary: [], re: [], ref: [],
-        seq: :a, alt: :a, rep: %i[a], opt: %i[a], lazy_rep: %i[a],
-        lazy_opt: %i[a], pred: %i[b], cap: %i[b],
-        table: []
-      }.freeze
+      # Deep-frozen shareable (the nested arrays too): a Visitor walk
+      # inside a non-main Ractor reads it (ruby#719).
+      CHILDREN = Parsanol::RactorSupport.shareable_value(
+        {
+          lit: [], class: [], category: [], named_class: [], shorthand: [],
+          boundary: [], re: [], ref: [],
+          seq: :a, alt: :a, rep: %i[a], opt: %i[a], lazy_rep: %i[a],
+          lazy_opt: %i[a], pred: %i[b], cap: %i[b],
+          table: []
+        },
+      ).freeze
 
       def initialize(node)
         @node = node

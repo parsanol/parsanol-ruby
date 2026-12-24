@@ -69,14 +69,25 @@ module Parsanol
       # @return [Array<Array>] array of [pattern, block] pairs
       #
       def class_rules
+        local = Parsanol::Context.current.transform_class_rules[self]
+        return local if local
+
         @class_rules || EMPTY_CLASS_RULES
       end
 
       # Writes the class-level rule list. GLOBAL READ-ONLY once the class
       # body is done: stored shareable when the rules allow it, so a
       # non-main Ractor can read the transform grammar (the Context law).
+      # A declaration made inside a non-main Ractor (which may not write
+      # a class instance variable) lands in that Ractor's Context
+      # (ruby#718).
       def class_rules=(rules)
-        @class_rules = Parsanol::RactorSupport.maybe_shareable(rules)
+        shareable = Parsanol::RactorSupport.maybe_shareable(rules)
+        if Parsanol::RactorSupport.main_ractor?
+          @class_rules = shareable
+        else
+          Parsanol::Context.current.transform_class_rules[self] = shareable
+        end
       end
 
       # Ensures subclasses inherit parent rules.

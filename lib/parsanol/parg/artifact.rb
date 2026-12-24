@@ -18,7 +18,23 @@ module Parsanol
         # stays the verifier when this is false (or when there is no
         # engine, or it refuses what it is handed). A load's acceptance
         # is the same in both routes.
-        attr_accessor :verify_json_with_engine
+        #
+        # A non-main Ractor may not write a class instance variable, so
+        # its setting lives in its own Context (ruby#721).
+        def verify_json_with_engine
+          local = Parsanol::Context.current.artifact_verify_json_with_engine
+          return local unless local.nil?
+
+          @verify_json_with_engine
+        end
+
+        def verify_json_with_engine=(value)
+          if Parsanol::RactorSupport.main_ractor?
+            @verify_json_with_engine = value
+          else
+            Parsanol::Context.current.artifact_verify_json_with_engine = value
+          end
+        end
       end
       @verify_json_with_engine = true
 

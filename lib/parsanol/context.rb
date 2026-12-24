@@ -116,6 +116,31 @@ module Parsanol
                           end
     end
 
+    # Parser.skip declarations made inside THIS Ractor, keyed by the
+    # parser class: a non-main Ractor may not write a class instance
+    # variable (Ractor::IsolationError), so the declaration lands here
+    # (ruby#718).
+    def parser_skip_settings
+      @parser_skip_settings ||= {}.compare_by_identity
+    end
+
+    # Transform class-level rules (Transform.rule / inherited) declared
+    # inside THIS Ractor, keyed by the transform class (ruby#718).
+    def transform_class_rules
+      @transform_class_rules ||= {}.compare_by_identity
+    end
+
+    # Per-class optimize_rules! flags set inside THIS Ractor (ruby#718).
+    def class_optimize_rules
+      @class_optimize_rules ||= {}.compare_by_identity
+    end
+
+    # A worker's own overrides of the process-wide configuration knobs
+    # (`VM.trace_destination`, `Artifact.verify_json_with_engine`): a
+    # non-main Ractor may not write a class instance variable, so its
+    # setting lands here (ruby#721). nil = the main-Ractor value applies.
+    attr_accessor :vm_trace_destination, :artifact_verify_json_with_engine
+
     # A generic named bag — the storage behind `RactorSupport.fetch`
     # (named accessors above are the preferred form).
     def bag(key)

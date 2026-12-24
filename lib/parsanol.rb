@@ -106,12 +106,17 @@ module Parsanol
     # NOTE: Optimizations are DISABLED BY DEFAULT as of v3.1.0.
     # Use this method to opt-in for complex grammars.
     def optimize_rules!(enable = true)
-      @optimize_rules = enable
+      if Parsanol::RactorSupport.main_ractor?
+        @optimize_rules = enable
+      else
+        Parsanol::Context.current.class_optimize_rules[self] = enable
+      end
+      enable
     end
 
     # Disable automatic rule optimization.
     def disable_optimization!
-      @optimize_rules = false
+      optimize_rules!(false)
     end
 
     # Check if rule optimization is enabled.
@@ -119,7 +124,11 @@ module Parsanol
     def optimize_rules?
       # The unset default is false; read without writing so a non-main
       # Ractor (which may not set a class instance variable) and a
-      # shareable class both read it.
+      # shareable class both read it. A declaration made inside the
+      # running Ractor lives in its Context (Context#class_optimize_rules).
+      local = Parsanol::Context.current.class_optimize_rules[self]
+      return local unless local.nil?
+
       @optimize_rules.nil? ? false : @optimize_rules
     end
 
@@ -347,6 +356,11 @@ module Parsanol
 end
 
 require "parsanol/version"
+
+# Set is used by FirstSet and the skip injector. On Ruby 3.2/3.3 it is an
+# autoload, and a non-main Ractor cannot autoload (Ractor::UnsafeError), so
+# resolve it at load time (ruby#720).
+require "set" # rubocop:disable Lint/RedundantRequireStatement
 
 # Ractor-isolation helpers for the library's lazy caches. Loaded eagerly:
 # referencing an autoload from a non-main Ractor raises Ractor::UnsafeError

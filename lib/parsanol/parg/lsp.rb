@@ -47,11 +47,15 @@ module Parsanol
         "skip" => "trivia declaration: `skip = whitespace_rule`",
       }.freeze
 
-      COMPLETION_KEYWORDS = KEYWORDS.map do |keyword|
-        { "label" => keyword, "kind" => 14 }
-      end.freeze
+      # Shareable (the nested hashes too): global read-only content
+      # under the Context law (ruby#719).
+      COMPLETION_KEYWORDS = Parsanol::RactorSupport.shareable_value(
+        KEYWORDS.map do |keyword|
+          { "label" => keyword, "kind" => 14 }
+        end,
+      ).freeze
 
-      SNIPPETS = [
+      SNIPPETS = Parsanol::RactorSupport.shareable_value([
         ["%i\"...\"", "%i\"${1:text}\"", "case-insensitive literal"],
         ["%x41", "%x41", "one code point"],
         ["%x41-5A", "%x41-5A", "code point range"],
@@ -67,7 +71,7 @@ module Parsanol
       ].map do |label, insert, detail|
         { "label" => label, "kind" => 15, "detail" => detail,
           "insertText" => insert, "insertTextFormat" => 2 }
-      end.freeze
+      end).freeze
 
       def initialize(input = $stdin, output = $stdout)
         @input = input
