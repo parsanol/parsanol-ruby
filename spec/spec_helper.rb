@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require_relative "support/opal" if RUBY_ENGINE == "opal"
-
 require "parsanol/parslet"
 require "parsanol/rig/rspec"
 

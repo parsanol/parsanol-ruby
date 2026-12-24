@@ -2,7 +2,7 @@
 
 require "spec_helper"
 
-require "timeout" unless RUBY_ENGINE == "opal"
+require "timeout"
 require "parsanol/parslet"
 
 describe Parsanol do
@@ -268,12 +268,10 @@ describe Parsanol do
       @parslet = str("foo").repeat.maybe
     end
 
-    unless RUBY_ENGINE == "opal"
-      it "does not loop infinitely" do
-        lambda {
-          Timeout.timeout(1) { parslet.parse("bar") }
-        }.should raise_error(Parsanol::ParseFailed)
-      end
+    it "does not loop infinitely" do
+      lambda {
+        Timeout.timeout(1) { parslet.parse("bar") }
+      }.should raise_error(Parsanol::ParseFailed)
     end
   end
 

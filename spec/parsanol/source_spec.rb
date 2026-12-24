@@ -204,33 +204,20 @@ describe Parsanol::Source do
 
       # NOTE: pos now returns bytepos directly (not charpos)
       # For UTF-8: é is 2 bytes, ö is 2 bytes
-      source.pos.should
-      if RUBY_ENGINE == "opal"
-        # In Opal/JavaScript, string indexing is character-based
-        1
-      else
-        # In Ruby, multi-byte characters use multiple bytes
-        2
-      end
-
-      # TODO: This needs to be fixed in code with Opal
-      skip "Opal does not support byte positions and char positions correctly for multi-byte characters" if RUBY_ENGINE == "opal"
-
-      source.bytepos.should # Ruby: 2 bytes for 'é'
+      source.pos.should == 2
+      source.bytepos.should == 2 # 2 bytes for 'é'
 
       source.should match(r("ö"))
       source.consume(1)
 
       # After consuming 'é' (2 bytes) and 'ö' (2 bytes) = 4 bytes total
-      source.pos.should
-
-      source.bytepos.should
+      source.pos.should == 4
+      source.bytepos.should == 4
 
       source.should match(r("変"))
       source.consume(1)
 
       source.consume(2)
-      source.chars_left.should
       source.chars_left.should == 0
     end
 
