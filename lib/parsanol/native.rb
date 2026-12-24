@@ -3,6 +3,15 @@
 require "json"
 require "digest"
 
+# This file is requirable on its own (`require "parsanol/native"`, without
+# `require "parsanol"`), so it names its own Ractor dependencies: the
+# sharing helpers and the per-Ractor Context its caches live in. Without
+# them the load-time availability probe at the bottom of this file raised
+# `NameError: uninitialized constant Parsanol::RactorSupport` (#730).
+require "parsanol/ractor_support"
+require "parsanol/context"
+require "parsanol/version"
+
 require "parsanol/native/types"
 require "parsanol/native/parser"
 require "parsanol/native/event_player"
