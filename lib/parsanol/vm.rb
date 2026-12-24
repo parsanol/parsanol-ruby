@@ -1,7 +1,13 @@
 # frozen_string_literal: true
 
 require "strscan"
-require "parsanol/atoms/can_flatten"
+# The whole atoms namespace, not only CanFlatten: `Parsanol::Atoms` is
+# itself an autoload, and requiring one atom file while that is still
+# pending leaves a half-populated Atoms module — atoms/base.rb then
+# cannot find CanFlatten, so the VM could not be loaded on its own (a
+# cold `Parsanol::VM` raised NameError until something else happened to
+# load the atoms first). Requiring the namespace is order-independent.
+require "parsanol/atoms"
 
 module Parsanol
   # Bytecode VM for the pure-Ruby parse path.

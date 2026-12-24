@@ -20,22 +20,93 @@ module Parsanol
   # Ractor gets its own Context by construction and no mutable state
   # leaks across a Ractor boundary. (The tree-transformation bindings
   # context lives at `Parsanol::Transform::Context`.)
+  #
+  # `Context.ractor_local` is the same law at Ractor width: one Context
+  # for the whole Ractor, shared by its Fibers, never shared ACROSS
+  # Ractors. It holds the one cache that owns a process-wide resource —
+  # the Rust-side grammar handles (ruby#724), which must not multiply
+  # per Fiber — and is bounded across Ractors by the main Ractor's
+  # published handle snapshot and `Native::Parser.release_handles!`.
   class Context
+    # Thread-variable key backing {.ractor_local}. Thread#thread_variable
+    # is per Thread (so per Ractor) and NOT fiber-local, unlike Thread#[].
+    RACTOR_LOCAL_KEY = :parsanol_ractor_context
+
     class << self
       # The Context of the running Ractor / Thread / Fiber.
       def current
         Thread.current[:parsanol_context] ||= new
       end
+
+      # The Context of the running Ractor as a whole — shared by every
+      # Fiber of its thread. Use it only for state that is (a) a pure
+      # memo or an interned resource, so sharing cannot interleave a
+      # mid-operation write, and (b) usefully Ractor-wide: a per-Fiber
+      # copy of it multiplies an external resource per Fiber.
+      def ractor_local
+        thread = Thread.current
+        thread.thread_variable_get(RACTOR_LOCAL_KEY) ||
+          thread.thread_variable_set(RACTOR_LOCAL_KEY, new)
+      end
+    end
+
+    # The Rust-side grammar handles registered by THIS Ractor:
+    # structure-hash (or legacy / artifact) key => handle. Interned at
+    # Ractor width on purpose (ruby#724) — a handle pins a Rust
+    # HandleEntry (parsed Grammar + compiled program) that only an
+    # explicit `_release_grammar` frees, so a per-Fiber table turned
+    # fiber churn into Rust-side leakage (300 fibers, one grammar: 300
+    # live handles, ~21 MB) and `cache_stats` into a lie. Released here
+    # by trim, `Native::Parser.clear_cache`,
+    # `Native::Parser.release_handles!` and by the finalizer below.
+    #
+    # A Ractor-wide table is still per Ractor: a worker that parses a
+    # grammar the MAIN Ractor registered reuses main's handle instead of
+    # registering a private copy (`Native::Parser.published_handles`),
+    # which is what keeps Ractor churn bounded. Ruby runs no finalizer
+    # for a dead Ractor's objects, so a grammar the worker itself
+    # defined is released by {Native::Parser.release_handles!}, called
+    # by the worker before it ends.
+    def handle_registry
+      @handle_registry ||= begin
+        handles = {}
+        HandleRelease.attach(self, handles)
+        handles
+      end
+    end
+
+    # Builds and attaches the handle-table release finalizer. Built in
+    # THIS module's binding, never in the Context's own method body: a
+    # finalizer that closes over the object it is attached to pins that
+    # object forever, so it would never run. The proc holds the table
+    # alone (which is all it needs) plus this permanent module.
+    #
+    # Fires when the Context is collected while its Ractor still lives
+    # (a Ractor that spawns Threads gives each thread its own
+    # Ractor-wide Context). It does NOT fire for a dead Ractor — Ruby
+    # skips a finalizer whose Proc belongs to a dead Ractor — which is
+    # why the Ractor-death paths are the published snapshot and
+    # `release_handles!`.
+    module HandleRelease
+      def self.attach(context, handles)
+        ObjectSpace.define_finalizer(context, proc do
+          handles.each_value do |handle|
+            ::Parsanol::Native._release_grammar(handle) if handle.is_a?(Integer)
+          rescue StandardError
+            nil # a finalizer must never raise
+          end
+        end)
+      end
     end
 
     # The native parser's grammar caches: the identity-keyed
-    # structure-hash memo, structure-hash => serialized grammar JSON and
-    # structure-hash => Rust-side handle.
+    # structure-hash memo and structure-hash => serialized grammar JSON.
+    # (The Rust-side handles those keys resolve to are Ractor-wide
+    # content: {#handle_registry}.)
     def parser_caches
       @parser_caches ||= {
         grammar_hash: {}.compare_by_identity,
         grammar: {},
-        handle: {},
       }
     end
 
@@ -99,6 +170,22 @@ module Parsanol
     # read-only) atom, computed and remembered per Ractor.
     def first_sets
       @first_sets ||= {}.compare_by_identity
+    end
+
+    # The grammar DSL's rule memo: parser instance => { rule name =>
+    # Entity atom }, keyed by identity. A pure function of the rule
+    # definition, so it is Context information like +first_sets+ — and
+    # it must NOT live on the parser instance: `Ractor.make_shareable`
+    # freezes the instance, and the old `@rule_cache ||=` write then
+    # raised FrozenError on the first parse (ruby#728). Weak-keyed
+    # where the runtime has WeakKeyMap (Ruby >= 3.3) so a dead
+    # instance's memo goes with it instead of pinning the instance.
+    def rule_cache
+      @rule_cache ||= if defined?(::ObjectSpace::WeakKeyMap)
+                        ::ObjectSpace::WeakKeyMap.new
+                      else
+                        {}.compare_by_identity
+                      end
     end
 
     # Per-artifact derived state (the rebuilt compiler, compiled atom

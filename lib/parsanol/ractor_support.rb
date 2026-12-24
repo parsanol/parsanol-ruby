@@ -75,5 +75,64 @@ module Parsanol
     def fetch(key, &)
       Context.current.bag(key, &)
     end
+
+    # Default gems the parse path reaches from a worker: +Digest::MD5+
+    # (the structure hash behind every grammar handle and VM program
+    # key), +StringScanner+ (Source), +JSON+ (grammar serialization and
+    # the batch decoder) and +Set+ (FirstSet, the skip injector). Each
+    # is a RubyGems-managed feature, and a worker cannot +require+
+    # through RubyGems (IsolationError) nor autoload (UnsafeError on
+    # Ruby < 3.4), so they are loaded here on the main Ractor.
+    PREWARM_FEATURES = %w[set json strscan digest/md5].freeze
+
+    # Prepare the library for non-main Ractors: resolve every autoload
+    # under {Parsanol} recursively, load the default gems above and
+    # settle the native extension — all on the MAIN Ractor, before any
+    # worker starts (ruby#727: a cold worker on Ruby < 3.4 died on
+    # `Parsanol::Source`'s autoload; ruby#729: a cold worker on any Ruby
+    # skipped the compiled-VM fast path because the VM was unloaded).
+    #
+    # @return [Boolean] true when the preparation ran
+    def prepare_ractors! # rubocop:disable Naming/PredicateMethod -- returns the Boolean outcome of a command
+      return false unless main_ractor?
+
+      PREWARM_FEATURES.each do |feature|
+        require feature
+      rescue LoadError
+        nil # an optional feature (e.g. no json on a slim runtime)
+      end
+      unresolved = resolve_autoloads
+      unless unresolved.empty?
+        warn "parsanol: prepare_ractors! could not resolve " \
+             "#{unresolved.join(', ')} — a worker that reaches it must " \
+             "be given an already-loaded constant"
+      end
+      # The extension loads from the main Ractor only (RubyGems'
+      # activation monitor is unshareable); a worker then finds
+      # `Native.is_available` already defined and never requires.
+      Parsanol::Native.available?
+      true
+    end
+
+    # Resolve +mod+'s autoloads recursively, on the main Ractor.
+    # Returns the constants that could not be resolved (an optional
+    # dependency the runtime does not have) — the caller reports them
+    # instead of failing the whole preparation.
+    def resolve_autoloads(mod = Parsanol, seen = {}.compare_by_identity,
+                          unresolved = [])
+      return unresolved if seen[mod]
+
+      seen[mod] = true
+      mod.constants(false).each do |name|
+        value = begin
+          mod.const_get(name)
+        rescue StandardError, LoadError
+          unresolved << "#{mod}::#{name}"
+          next
+        end
+        resolve_autoloads(value, seen, unresolved) if value.is_a?(Module)
+      end
+      unresolved
+    end
   end
 end

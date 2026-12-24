@@ -555,6 +555,32 @@ NOTE: On Ruby < 3.4 a non-main Ractor cannot autoload a constant or call
 main Ractor. Reference the constants a worker will touch on the main Ractor
 first (a parse there is enough); Ruby 3.4+ loads from any Ractor.
 
+==== Preparing for workers: `prepare_ractors!`
+
+A non-main Ractor cannot load code — RubyGems' require path is not
+shareable, and on Ruby < 3.4 neither autoload nor `require` works there —
+so a cold worker that has to load part of the library fails, and a worker
+whose compiled VM is not loaded silently stays on the interpreter.
+`Parsanol.prepare_ractors!` resolves, on the MAIN Ractor and before the
+workers start, the library's autoloads, the default gems the parse path
+reaches and the native extension. It is opt-in and idempotent (`require
+"parsanol"` stays lazy for everyone else); after it, a cold worker parses on
+every engine and takes the compiled-VM fast path.
+
+[source,ruby]
+----
+Parsanol.prepare_ractors!   # once, on the main Ractor
+Ractor.new(input) { |i| MyParser.new.parse(i) }
+----
+
+Grammar handles are interned per Ractor and the main Ractor publishes a
+shareable snapshot of its handle table, so a worker parsing a grammar main
+already registered reuses main's handle instead of registering its own.
+A worker that defines its own grammars releases their Rust-side handles
+with `Parsanol::Native.release_handles!` before it ends (Ruby runs no
+finalizer for a dead Ractor's objects); `Parsanol::Native::Parser.cache_stats`
+reports the Ractor's live handle count as `live_rust_handles`.
+
 [[captures]]
 == Captures, Scopes, and Dynamic Atoms
 
