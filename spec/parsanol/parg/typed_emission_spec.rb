@@ -43,7 +43,7 @@ RSpec.describe "typed emission (ruby#308 v2)" do
   end
 
   describe "the emitters" do
-    it "emits nested lutaml-model classes" do
+    it "emits nested lutaml classes" do
       ruby = Parsanol::PARG::Schema.to_ruby(schema_for)
       expect(ruby).to include('require "lutaml/model"')
       expect(ruby).to include("class Main < Lutaml::Model::Serializable")
@@ -71,7 +71,7 @@ RSpec.describe "typed emission (ruby#308 v2)" do
   end
 
   describe "the generated models materialize the bound output" do
-    it "round-trips a bound hash through the emitted lutaml-model class" do
+    it "round-trips a bound hash through the emitted lutaml class" do
       ruby = Parsanol::PARG::Schema.to_ruby(schema_for)
       Object.class_eval(ruby) # rubocop:disable Security/Eval -- generated from the checked-in fixture
       bound = artifact.envelope["tests"].first.fetch("expect")

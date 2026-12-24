@@ -6,7 +6,7 @@ require "parsanol/parg"
 
 module Parsanol
   module PARG
-    # lutaml-model integration: register a PARG artifact as a lutaml-model
+    # lutaml integration: register a PARG artifact as a lutaml
     # string format, giving every Serializable class from_<format> —
     # artifact parse -> bindings -> model instance.
     #
@@ -27,7 +27,7 @@ module Parsanol
 
       def register(model_class, format_name:, artifact:, entry:, tables_dir: nil)
         unless defined?(::Lutaml::Model)
-          raise Error, "lutaml-model is not available; add it to your bundle"
+          raise Error, "lutaml is not available; add it to your bundle"
         end
 
         art = Artifact.load(artifact, tables_dir: tables_dir)

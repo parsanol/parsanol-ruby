@@ -11,12 +11,12 @@ begin
 rescue LoadError, StandardError => e
   # LoadError without nokogiri; Moxml::AdapterError when the adapter
   # gem exists only as a platform variant that is not installed.
-  warn "lutaml-model load failed: #{e.class}: #{e.message}"
+  warn "lutaml load failed: #{e.class}: #{e.message}"
 end
 
 RSpec.describe Parsanol::PARG::Lutaml do
   before do
-    skip "lutaml-model (with a working XML adapter) unavailable" unless defined?(Lutaml::Model)
+    skip "lutaml (with a working XML adapter) unavailable" unless defined?(Lutaml::Model)
   end
 
   let(:source) do
@@ -66,7 +66,7 @@ RSpec.describe Parsanol::PARG::Lutaml do
     end
   end
 
-  it "registers the artifact as a lutaml-model string format", skip: !defined?(Lutaml::Model) do
+  it "registers the artifact as a lutaml string format", skip: !defined?(Lutaml::Model) do
     described_class.register(
       PgLutamlDemoIdentifier,
       format_name: :pg_demo,
@@ -81,11 +81,11 @@ RSpec.describe Parsanol::PARG::Lutaml do
     expect(model.stage).to eq("draft20")
   end
 
-  it "raises loudly without lutaml-model" do
+  it "raises loudly without lutaml" do
     unless defined?(Lutaml::Model)
       expect do
         described_class.register(Object, format_name: :pg_demo, artifact: artifact_path, entry: "identifier")
-      end.to raise_error(Parsanol::PARG::Error, /lutaml-model/)
+      end.to raise_error(Parsanol::PARG::Error, /lutaml/)
     end
   end
 end
@@ -94,7 +94,7 @@ if defined?(Lutaml::Model)
   class PgLutamlDemoIdentifier
     include Lutaml::Model::Serialize
 
-    # lutaml-model 0.8.76's generated setters call this on
+    # lutaml's generated setters call this on
     # plain-include models, but the method only lands in the ancestry
     # on some rubies; order tracking is not needed here.
     def record_mutation(_name, value = nil)

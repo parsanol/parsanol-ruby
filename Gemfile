@@ -26,9 +26,9 @@ gem "benchmark-ips", "~> 2.0"
 # For the ffi-tier specs (runtime stays a soft-require)
 gem "ffi"
 
-# For the lutaml-model string-format bridge specs (runtime stays a
+# For the lutaml string-format bridge specs (runtime stays a
 # soft-require of the consumer)
-gem "lutaml-model", require: false
+gem "lutaml", require: false
 # The lutaml bridge specs need a working XML adapter (moxml -> nokogiri)
 gem "nokogiri", require: false
 
