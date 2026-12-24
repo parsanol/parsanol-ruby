@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-22.04
     outputs:
       result: ${{ steps.fetch.outputs.result }}
+      platforms: ${{ steps.platforms.outputs.platforms }}
     steps:
       - uses: actions/checkout@v4
 
@@ -36,6 +37,22 @@ jobs:
           stable-ruby-versions: |
             only: [3.2, 3.3, 3.4, 4.0]
 
+      # ruby#710: the glibc linux gems are published as -linux-gnu — a bare
+      # `-linux` gem also matches a musl host (Gem::Platform#=== treats the
+      # unsuffixed linux platform as compatible with -linux-musl), so Alpine
+      # resolved the glibc build. The musl platform names stay as they are.
+      - name: Name the glibc platforms -linux-gnu
+        id: platforms
+        env:
+          RESULT: ${{ steps.fetch.outputs.result }}
+        run: |
+          echo "platforms=$(jq -c '
+            ."supported-ruby-platforms"
+            | map(if . == "x86_64-linux" then "x86_64-linux-gnu"
+                  elif . == "aarch64-linux" then "aarch64-linux-gnu"
+                  elif . == "arm-linux" then "arm-linux-gnu"
+                  else . end)' <<< "$RESULT")" >> "$GITHUB_OUTPUT"
+
   native:
     name: Build native gems
     needs: ci-data
@@ -43,13 +60,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ruby-platform: ${{ fromJSON(needs.ci-data.outputs.result).supported-ruby-platforms }}
+        ruby-platform: ${{ fromJSON(needs.ci-data.outputs.platforms) }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
+
+      # ruby#710: the rbsys registry publishes no arm-linux-gnu image; the
+      # arm-linux image is the same arm-unknown-linux-gnueabihf toolchain and
+      # its rake-compiler config matches the arm-linux-gnu target name. Use
+      # it at the rb_sys version the cross-gem action resolves as its tag.
+      - name: Point the arm-linux-gnu build at the arm-linux image
+        if: matrix.ruby-platform == 'arm-linux-gnu'
+        run: |
+          version="$((grep -E '^    rb_sys \(' Gemfile.lock | head -n 1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+') || (gem info rb_sys --remote | grep -oE '[0-9]+\.[0-9]+\.[0-9]+') || echo latest)"
+          echo "RCD_IMAGE=rbsys/arm-linux:$version" >> "$GITHUB_ENV"
 
       # Pinned to the exact release (ruby#337): the floating major tag
       # moves its rake-compiler-dock image, and one runner/toolchain
@@ -90,7 +117,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: cross-gem-x86_64-linux
+          name: cross-gem-x86_64-linux-gnu
           path: pkg/
 
       - name: Install and test gem
@@ -112,7 +139,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: cross-gem-aarch64-linux
+          name: cross-gem-aarch64-linux-gnu
           path: pkg/
 
       - name: Install and test gem

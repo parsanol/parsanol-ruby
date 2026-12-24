@@ -18,11 +18,17 @@ RbSys::ExtensionTask.new("parsanol_native", gemspec) do |ext|
     next if spec.platform == Gem::Platform::RUBY
 
     plat = spec.platform.to_s
-    triple = begin
-      RbSys::ToolchainInfo::DATA.fetch(plat).fetch("rust-target")
-    rescue KeyError
-      { "arm-linux-musl" => "arm-unknown-linux-musleabihf" }.fetch(plat)
-    end
+    # ruby#710: the glibc Linux platforms are named -linux-gnu; rb_sys's
+    # table keeps the bare -linux keys (the -gnu names are aliases), and
+    # arm has no alias entry.
+    alias_data = RbSys::ToolchainInfo::DATA.values.find { |d| Array(d["aliases"]).include?(plat) }
+    data = RbSys::ToolchainInfo::DATA[plat] || alias_data
+    triple = if data
+               data.fetch("rust-target")
+             else
+               { "arm-linux-gnu" => "arm-unknown-linux-gnueabihf",
+                 "arm-linux-musl" => "arm-unknown-linux-musleabihf" }.fetch(plat)
+             end
 
     sh "cargo", "build", "--release", "-p", "parsanol_cdylib", "--target", triple
     art = Dir["target/#{triple}/release/libparsanol.{so,dylib,dll}",
