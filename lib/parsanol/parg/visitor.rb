@@ -21,13 +21,16 @@ module Parsanol
         @node = node
       end
 
-      # Yields every node (self first, depth-first).
+      # Yields every node (self first, depth-first), or returns an
+      # Enumerator without a block.
       def each(&block)
+        return enum_for(:each) unless block
+
         walk(@node, block)
       end
 
-      def map
-        rewrite(@node)
+      def map(&)
+        rewrite(@node, &)
       end
 
       private
@@ -40,27 +43,25 @@ module Parsanol
       end
 
       def child_nodes(node)
-        case CHILDREN[node.kind]
+        case (accessors = CHILDREN[node.kind])
         when :a then node.a
-        when Array then node.a.map { |sym| node.public_send(sym) }
+        when Array then accessors.map { |sym| node.public_send(sym) }
         else []
         end
       end
 
       # Rebuilds the tree: the block returns a replacement node or nil to
       # keep the original; children are rewritten first (bottom-up).
-      def rewrite(node)
+      def rewrite(node, &)
         return node unless node.is_a?(Node)
 
         case node.kind
         when :seq, :alt
-          node.class.new(node.a.map { |child| rewrite(child) })
-        when :rep, :lazy_rep
-          Node.new(node.kind, rewrite(node.a), node.b, node.c)
-        when :opt, :lazy_opt
-          Node.new(node.kind, rewrite(node.a))
+          Node.new(node.kind, node.a.map { |child| rewrite(child, &) }, node.b, node.c)
+        when :rep, :lazy_rep, :opt, :lazy_opt
+          Node.new(node.kind, rewrite(node.a, &), node.b, node.c)
         when :pred, :cap
-          Node.new(node.kind, node.a, rewrite(node.b), node.c)
+          Node.new(node.kind, node.a, rewrite(node.b, &), node.c)
         else
           yield(node) || node
         end
