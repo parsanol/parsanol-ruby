@@ -8,7 +8,7 @@ require "json"
 #
 # - GLOBAL READ-ONLY content is shared — built at load, frozen, readable
 #   from every Ractor (the PARG lint registry; a Lookbehind atom's
-#   precompiled regex; a ZeroCopy class's shareable output-type mapping).
+#   precompiled regex).
 # - CONTEXT information is not shared — caches and per-call state live in
 #   `Parsanol::Context.current` (one Context per Ractor, and per Fiber)
 #   or in the per-compile/per-call object; a frozen (shareable) object's
@@ -20,32 +20,7 @@ RSpec.describe "Ractor safety: the Context architecture",
     ractor.respond_to?(:value) ? ractor.value : ractor.take
   end
 
-  before { Parsanol::ZeroCopy }
-
   describe "the audited lazy memos stay Ractor-safe" do
-    it "reads ZeroCopy output types from a non-main Ractor" do
-      klass = Class.new(Parsanol::Parser) do
-        include Parsanol::ZeroCopy
-
-        output_types(num: Object)
-      end
-
-      ractor = Ractor.new(klass) { |k| k.output_types_for_ffi["num"] }
-      expect(ractor_result(ractor)).to eq("Object")
-    end
-
-    it "declares ZeroCopy output types inside a non-main Ractor" do
-      ractor = Ractor.new do
-        klass = Class.new(Parsanol::Parser) do
-          include Parsanol::ZeroCopy
-
-          output_types(num: Object)
-        end
-        klass.output_types_for_ffi["num"]
-      end
-      expect(ractor_result(ractor)).to eq("Object")
-    end
-
     it "applies a shareable Lookbehind atom in a non-main Ractor" do
       atom = Parsanol::Atoms::Lookbehind.regex("[[:space:]]")
       Ractor.make_shareable(atom)

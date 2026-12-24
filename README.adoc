@@ -390,42 +390,35 @@ Rust parser via FFI with automatic transformation to Ruby-friendly format (Symbo
 **JSON Mode** (`:json`)::
 Rust parser that returns JSON-serializable output with inline position information. Use for APIs and when you need JSON-compatible output.
 
-=== ZeroCopy Interface (Low-Level API)
+=== Direct Ruby Objects from the Native Engine (Low-Level API)
 
-For maximum performance (~29x faster than pure Ruby), use the ZeroCopy interface which bypasses Ruby transformation:
+The native engine builds the Ruby result itself: `Parsanol::Native.parse` returns `Parsanol::Slice` objects and Hashes of them, so nothing is serialized and re-parsed between the FFI boundary and your code. There is no separate "zero copy" entry point and no type map to declare.
 
 [source,ruby]
 ----
-# Low-level API: Direct Rust access, String keys
+# Low-level API: hand over the serialized grammar, get Ruby objects back
 grammar = Parsanol::Native.serialize_grammar(parser.root)
-result = Parsanol::Native.parse_to_ruby_objects(grammar, input)
-# Returns: { "name" => Slice("hello", offset: 0, length: 5) }
+result = Parsanol::Native.parse(grammar, input)
 
-# High-level ZeroCopy: Include module for direct Ruby objects
-class FastParser < Parsanol::Parser
-  include Parsanol::ZeroCopy
+# Captures come back as a Hash keyed by Symbol, with Slice values:
+#   { name: Slice("hello", offset: 0, length: 5) }
+# A grammar without captures comes back as the Slice itself.
 
-  rule(:number) { match('[0-9]').repeat(1) }
-  root(:number)
-
-  output_types(number: MyNumberClass)  # Map to Ruby classes
-end
-
-parser = FastParser.new
-expr = parser.parse("42")  # Returns MyNumberClass instance directly
+# The high-level path crosses the same boundary:
+result = parser.parse(input, mode: :native)
 ----
 
 [cols="1,2,2"]
 |===
 | Method | Keys | Use Case
 
-| `parse_to_ruby_objects` | String | Low-level, Slice objects directly from Rust
-| `Parsanol::ZeroCopy` module | Ruby objects | Maximum performance, direct object construction
+| `Parsanol::Native.parse` | Symbol | Low-level, Slice objects directly from Rust
+| `parser.parse(input, mode: :native)` | Symbol | The same objects, with the parser's own grammar
 |===
 
-NOTE: ZeroCopy requires the native extension and type mapping definitions.
+NOTE: `Native.parse_to_objects(grammar, input, type_map)` no longer exists: parsanol-rs 0.4.0 unified it into `parse(grammar, input)`, this gem dropped it in 1.3.0 (see MIGRATION.md), and the `Parsanol::ZeroCopy` option module — which kept calling it, so every parse raised `NoMethodError` — was removed with it (#725).
 
-==== When to Use Parse Modes vs ZeroCopy
+==== When to Use Which Parse Mode
 
 [cols="1,2,2"]
 |===
@@ -433,93 +426,44 @@ NOTE: ZeroCopy requires the native extension and type mapping definitions.
 
 | Building an API | JSON mode (`:json`) | Direct JSON serialization
 | Building a linter/IDE | Native mode (`:native`) | Position info for errors
-| Need position info | Parse Modes (not ZeroCopy) | ZeroCopy skips position tracking
-| High-throughput parsing | ZeroCopy | Maximum performance
-| Type-safe AST with methods | ZeroCopy | Direct typed object construction
+| Need position info | Any parse mode | Every mode returns Slice objects with lazy line/column
+| High-throughput parsing | Native mode (`:native`) | The Rust engine, with no Ruby transform pass
+| Type-safe AST with methods | Native mode + `Parsanol::Transform` | Transform maps the returned tree onto your classes
 | Debugging grammar | Ruby mode (`:ruby`) | Pure Ruby, easier to trace
 |===
 
-==== ZeroCopy Example: Calculator with Direct Object Construction
+==== Typed ASTs: Transform the Returned Tree
+
+The parse result is a plain tree of `Parsanol::Slice` values keyed by your capture names. Map it onto your own classes with `Parsanol::Transform`:
 
 [source,ruby]
 ----
-# 1. Define your AST classes with methods
+# 1. Define your AST class
 module Calculator
-  class Expr
-    def eval = raise NotImplementedError
-  end
-
-  class Number < Expr
+  class Number
     attr_reader :value
+
     def initialize(value) = @value = value
     def eval = @value
   end
-
-  class BinOp < Expr
-    attr_reader :left, :op, :right
-    def initialize(left:, op:, right:)
-      @left, @op, @right = left, op, right
-    end
-    def eval
-      case @op
-      when '+' then @left.eval + @right.eval
-      when '-' then @left.eval - @right.eval
-      when '*' then @left.eval * @right.eval
-      when '/' then @left.eval / @right.eval
-      end
-    end
-  end
 end
 
-# 2. Define parser with ZeroCopy and output_types
+# 2. Define the grammar (no type mapping, no extra module)
 class CalculatorParser < Parsanol::Parser
-  include Parsanol::ZeroCopy
-
   rule(:number) { match('[0-9]').repeat(1).as(:int) }
-  rule(:expression) { (number.as(:left) >> add_op >> expression.as(:right)).as(:binop) | number }
-  root(:expression)
-
-  # Map rules to Ruby classes - Rust constructs these directly!
-  output_types(
-    number: Calculator::Number,
-    binop: Calculator::BinOp
-  )
+  root(:number)
 end
 
-# 3. Parse and evaluate - no transform needed!
+# 3. Transform the returned tree into your AST
+class CalculatorTransform < Parsanol::Transform
+  rule(int: simple(:value)) { Calculator::Number.new(value.to_i) }
+end
+
 parser = CalculatorParser.new
-expr = parser.parse("2 + 3 * 4")  # Returns Calculator::BinOp directly
-puts expr.eval  # => 14 (with proper precedence)
+tree = parser.parse("42", mode: :native)      # => { int: "42"@0 }
+node = CalculatorTransform.new.apply(tree)    # => #<Calculator::Number @value=42>
+puts node.eval                                # => 42
 ----
-
-==== Low-Level ZeroCopy: `parse_to_ruby_objects`
-
-When you don't need typed objects, use `parse_to_ruby_objects` for direct Slice access:
-
-[source,ruby]
-----
-# Direct FFI call - bypasses transformation, String keys
-grammar = Parsanol::Native.serialize_grammar(MyParser.new.root)
-result = Parsanol::Native.parse_to_ruby_objects(grammar, input)
-
-# Result structure (String keys, Slice values):
-# { "name" => Slice("hello", offset: 0, length: 5),
-#   "value" => Slice("42", offset: 10, length: 2) }
-
-# Access position info directly
-result["name"].offset    # => 0
-result["name"].to_s      # => "hello"
-----
-
-==== ZeroCopy Requirements
-
-The ZeroCopy module requires:
-
-1. **Native extension** - Run `bundle exec rake compile`
-2. **Type mapping** - Define `output_types` in your parser
-3. **Matching constructors** - Your Ruby classes must accept the parsed attributes
-
-For complex types, you may also need Rust-side type definitions with `#[derive(RubyObject)]` for full zero-copy FFI construction.
 
 === Parsing Backends (Rust Core)
 
@@ -832,7 +776,7 @@ atom.parse('aaa')
 
 # Rust-accelerated parsing (if native extension available)
 grammar = Parsanol::Native.serialize_grammar(atom)
-Parsanol::Native.parse_to_ruby_objects(grammar, 'aaa')
+Parsanol::Native.parse(grammar, 'aaa')
 ----
 
 [[security-features]]

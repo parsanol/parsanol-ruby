@@ -331,7 +331,6 @@ module Parsanol
   autoload :ErrorReporter, "parsanol/error_reporter"
   autoload :Scope, "parsanol/scope"
   autoload :Optimizer, "parsanol/optimizer"
-  autoload :ZeroCopy, "parsanol/options/zero_copy"
   autoload :Native, "parsanol/native"
   autoload :SourcePosition, "parsanol/source_location"
   autoload :GrammarBuilder, "parsanol/grammar_builder"
