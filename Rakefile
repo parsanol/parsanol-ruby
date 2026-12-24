@@ -11,12 +11,6 @@ end
 require "rdoc/task"
 require "rubygems/package_task"
 
-begin
-  require "opal/rspec/rake_task"
-rescue LoadError, NoMethodError
-  # Opal not available or incompatible with current Ruby version
-end
-
 GEMSPEC = Gem::Specification.load("parsanol.gemspec")
 
 # Load rake tasks from rakelib/
@@ -29,13 +23,6 @@ namespace :spec do
   desc "Run unit tests only"
   RSpec::Core::RakeTask.new(:unit) do |task|
     task.pattern = "spec/parsanol/**/*_spec.rb"
-  end
-
-  if defined?(Opal::RSpec::RakeTask)
-    desc "Run Opal (JavaScript) tests"
-    Opal::RSpec::RakeTask.new(:opal) do |task|
-      task.append_path "lib"
-    end
   end
 end
 

@@ -63,9 +63,6 @@ describe Parsanol::Slice do
       end
 
       it "is not eql to a string" do
-        # In Opal, eql? must handle String comparison for Hash/Array equality
-        skip if RUBY_ENGINE == "opal"
-
         slice.should_not eql("foobar")
       end
 
@@ -221,9 +218,6 @@ describe Parsanol::Slice do
         subject { slice.inspect }
 
         it {
-          # For Opal we have redefined inspect to return the string itself
-          skip if RUBY_ENGINE == "opal"
-
           expect(subject).to eq('"foobar"@40')
         }
       end

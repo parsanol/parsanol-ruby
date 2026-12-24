@@ -202,7 +202,6 @@ Naming/PredicateMethod:
     - 'lib/parsanol/pool.rb'
     - 'lib/parsanol/pools/buffer_pool.rb'
     - 'lib/parsanol/pools/position_pool.rb'
-    - 'lib/parsanol/wasm_parser.rb'
 
 # Offense count: 3
 # Configuration parameters: EnforcedStyle, CheckMethodNames, CheckSymbols, AllowedIdentifiers, AllowedPatterns.
