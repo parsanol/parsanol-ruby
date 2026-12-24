@@ -33,7 +33,7 @@ invariants to be pinned so future refactors cannot silently undo them.
   including span-huge nodes (schema spans everything) and the
   Repository/Cache exclusions.
 - `ModelElement#source`: memoized (same object returned), and the
-  lutaml-model `source=` setter does not leak into the formatted
+  lutaml `source=` setter does not leak into the formatted
   reader (include_source parity — the exact regression that the
   corpus gate caught during expressir#348).
 

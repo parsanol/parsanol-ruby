@@ -5,7 +5,7 @@ require "json"
 module Parsanol
   module PARG
     # Applies an entry's artifact bindings to a parsanol-shape parse tree,
-    # producing the attribute hash that fills a lutaml-model class:
+    # producing the attribute hash that fills a lutaml class:
     # capture collection -> preprocessing -> type cast -> path assignment.
     module Bindings
       # The declared per-target binding artifact (parsanol-ruby#432).
