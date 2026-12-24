@@ -67,6 +67,16 @@ module Parsanol
         # grammars transparently.
         # The VM implements strict memo semantics. The opt-in legacy policy
         # is currently supported by the Ruby interpreter only.
+        #
+        # A non-main Ractor takes this path only when the VM is ALREADY
+        # loaded: the gate is load-bearing, not a stale Ruby-version
+        # guard. A worker cannot load the VM itself — vm.rb requires
+        # through RubyGems, which raises in a worker (IsolationError /
+        # LoadError) on every Ruby, so relaxing the gate to a version
+        # test turns a slow cold worker into a raised one. Prewarm
+        # instead: `Parsanol.prepare_ractors!` on the main Ractor loads
+        # the VM (and everything else a worker touches), and a worker
+        # that runs after it takes the fast path (ruby#729).
         vm_ready = Parsanol::RactorSupport.main_ractor? ||
           Parsanol.autoload?(:VM).nil?
         if compatibility == :strict && must_consume_all && source.is_a?(String) &&

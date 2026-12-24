@@ -14,6 +14,22 @@ module Parsanol
       # Rust artifact cache short-circuits the re-compile).
       CACHE_LIMIT = 32
 
+      # Default {.published_handles} before the main Ractor has published
+      # anything (see #publish_handles!).
+      EMPTY_PUBLISHED_HANDLES = {}.freeze
+
+      # An immutable, shareable view of the MAIN Ractor's handle table:
+      # structure hash => handle. Readable from every Ractor (a module
+      # ivar holding a frozen shareable Hash may be read from a worker;
+      # writing it may not). A worker that finds its grammar here reuses
+      # the main Ractor's handle instead of registering a private copy:
+      # the Rust handle map is process-wide, so main's handle is valid in
+      # any Ractor. Without this, every Ractor that parsed a main-known
+      # grammar registered its own handle, which nothing could release
+      # when the Ractor died (ruby#724 — Ractor churn grew monotonically).
+      # Only shareable keys (the strict structure hash) are published; the
+      # legacy / artifact keys reference atoms and stay Ractor-local.
+
       # Identity-keyed memo: root atom object => structure hash. Keyed
       # by the OBJECT, not object_id — a recycled id must never return a
       # dead grammar's hash for a new grammar (through grammar_cache /
@@ -21,14 +37,16 @@ module Parsanol
       # grammar's serialized JSON and Rust handle: a silent wrong
       # native parse).
       #
-      # The caches are Context information (the Ractor law): they live in
-      # `Parsanol::Context.current` — one Context per Ractor (and Fiber), so
-      # nothing mutable is shared across Ractors and no module instance
-      # variable is ever written from a non-main Ractor.
+      # The caches are Context information (the Ractor law) — nothing
+      # mutable is shared across Ractors and no module instance variable
+      # is ever written from a non-main Ractor. The structure-hash and
+      # JSON memos are per Fiber (`Context.current`); the HANDLE table is
+      # Ractor-wide (`Context.ractor_local`), because it owns a
+      # process-wide resource that a per-Fiber table leaked (ruby#724).
 
       class << self
-        # This Ractor's grammar caches (identity-keyed structure-hash
-        # memo, serialized grammars, Rust-side handles).
+        # This Fiber's grammar caches (identity-keyed structure-hash
+        # memo, serialized grammars).
         def local_caches
           Parsanol::Context.current.parser_caches
         end
@@ -45,8 +63,38 @@ module Parsanol
 
         # structure-hash => Rust-side grammar handle. Keyed by content so a
         # recycled object_id can never alias a different grammar.
+        #
+        # Interned for the whole Ractor, not per Fiber: 300 fibers
+        # parsing one grammar share ONE handle instead of registering
+        # 300 (ruby#724 — that leak grew RSS ~21 MB and no other Context
+        # could release what a dead Fiber's table held). The table is
+        # released by {#trim_caches}, {#clear_cache}, {#release_handles!}
+        # and by the Ractor-wide Context's finalizer when that Context
+        # dies. A handle evicted here while another Fiber holds it
+        # self-heals: the `rescue ArgumentError` paths in Native.parse
+        # re-register.
         def handle_cache
-          local_caches[:handle]
+          Parsanol::Context.ractor_local.handle_registry
+        end
+
+        def published_handles
+          @published_handles || EMPTY_PUBLISHED_HANDLES
+        end
+
+        # Rebuild and publish {#published_handles}. Main Ractor only:
+        # a worker may not write a module ivar, and only the main
+        # Ractor's table is the interning authority.
+        def publish_handles!
+          return unless Parsanol::RactorSupport.main_ractor?
+
+          snapshot = {}
+          handle_cache.each do |key, handle|
+            next unless handle.is_a?(Integer)
+            next unless key.is_a?(String) || key.is_a?(Symbol)
+
+            snapshot[key] = handle
+          end
+          @published_handles = Parsanol::RactorSupport.shareable_value(snapshot)
         end
 
         # Availability memo, per Ractor's Context.
@@ -157,11 +205,22 @@ module Parsanol
             return handle
           end
 
+          # A grammar the main Ractor already registered: reuse its
+          # handle (valid in this Ractor — the Rust map is process-wide)
+          # instead of registering a private copy the Ractor's death
+          # would strand (ruby#724).
+          if !legacy && (shared = published_handles[cache_key])
+            handle_cache[cache_key] = shared
+            apply_diagnostics_policy(shared, diagnostics_policy)
+            return shared
+          end
+
           json = legacy ? GrammarSerializer.serialize(root_atom, preserve_identity: true) : grammar_json(root_atom)
           handle = Native._register_grammar(json)
           apply_diagnostics_policy(handle, diagnostics_policy)
           handle_cache[cache_key] = handle
           trim_caches
+          publish_handles!
           handle
         end
 
@@ -204,6 +263,7 @@ module Parsanol
           handle = same ? false : Native._register_grammar(json)
           handle_cache[cache_key] = handle
           trim_caches
+          publish_handles!
           apply_diagnostics_policy(handle, policy) if handle
           handle || nil
         end
@@ -232,11 +292,13 @@ module Parsanol
           handle = Native._register_grammar(json)
           handle_cache[key] = handle
           trim_caches
+          publish_handles!
           handle
         end
 
         def invalidate_handle(handle)
           handle_cache.reject! { |_key, cached| cached == handle }
+          publish_handles!
         end
 
         def clear_cache
@@ -244,13 +306,46 @@ module Parsanol
           grammar_hash_cache.clear
           grammar_cache.clear
           handle_cache.clear
+          publish_handles!
         end
 
+        # Release every Rust-side handle this Ractor registered and
+        # forget their keys, leaving the Ruby-side memos alone. The
+        # explicit release path for a worker that defined its own
+        # grammars and is about to end: Ruby runs no finalizer for a dead
+        # Ractor's objects, and its Context is gone with it (ruby#724),
+        # so nothing else can reach these handles.
+        #
+        # A grammar known to the main Ractor is not affected: its handle
+        # belongs to main's table and stays published for this Ractor to
+        # pick up again on the next parse.
+        def release_handles!
+          handle_cache.each_value do |handle|
+            Native._release_grammar(handle) if handle.is_a?(Integer)
+          end
+          handle_cache.clear
+          publish_handles!
+          nil
+        end
+
+        # Cache sizes, with the Rust-side handle count that matters.
+        #
+        # `hash_cache_size` / `grammar_cache_size` describe the running
+        # Fiber's memos; `handle_cache_size` / `live_rust_handles`
+        # describe the Ractor-wide handle table ({#handle_cache}), so a
+        # fresh Fiber reports the handles its Ractor actually holds
+        # instead of the 0 it reported while Rust held hundreds
+        # (ruby#724). `live_rust_handles` excludes the non-handle
+        # verdicts the table also carries (`diagnostics_handle` stores
+        # +false+ for "no second layout").
         def cache_stats
+          live = handle_cache.count { |_key, cached| cached.is_a?(Integer) }
           {
             hash_cache_size: grammar_hash_cache.size,
             grammar_cache_size: grammar_cache.size,
             handle_cache_size: handle_cache.size,
+            live_rust_handles: live,
+            handle_capacity: CACHE_LIMIT,
           }
         end
 

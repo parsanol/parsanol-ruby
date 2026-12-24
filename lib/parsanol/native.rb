@@ -199,6 +199,18 @@ module Parsanol
         clear_grammar_cache if available?
       end
 
+      # Release every Rust-side grammar handle REGISTERED BY THIS RACTOR
+      # and forget their keys (ruby#724). Ruby runs no finalizer for a
+      # dead Ractor's objects, so a worker that defines its own grammars
+      # is the only one that can free their Rust HandleEntries: call
+      # this before the worker ends. Main-registered grammars are not
+      # affected — their handles stay published for other Ractors.
+      #
+      # @return [nil]
+      def release_handles!
+        Parser.release_handles!
+      end
+
       # Clear the Rust grammar cache to free memory.
       #
       # This is useful for batch processing scenarios where you want to

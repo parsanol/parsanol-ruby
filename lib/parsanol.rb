@@ -143,8 +143,13 @@ module Parsanol
       shared_definition = Parsanol::RactorSupport.shareable_proc(definition)
       undef_method name if method_defined? name
       Parsanol::RactorSupport.define_shareable_method(self, name) do
-        @rule_cache ||= {}
-        return @rule_cache[name] if @rule_cache.key?(name)
+        # The memo lives in the running Ractor's Context, keyed by this
+        # parser instance — never in an instance variable: a shareable
+        # parser (`Ractor.make_shareable(parser)`) is frozen, and the old
+        # `@rule_cache ||=` write raised FrozenError on the first parse
+        # (ruby#728).
+        cache = Parsanol::Context.current.rule_cache[self] ||= {}
+        return cache[name] if cache.key?(name)
 
         wrapper = proc {
           atom = instance_eval(&shared_definition)
@@ -159,7 +164,7 @@ module Parsanol
           atom
         }
 
-        @rule_cache[name] = Atoms::Entity.new(name, label, &wrapper)
+        cache[name] = Atoms::Entity.new(name, label, &wrapper)
       end
     end
   end
@@ -352,6 +357,34 @@ module Parsanol
   autoload :Expression, "parsanol/expression"
   autoload :IncrementalSession, "parsanol/incremental"
   autoload :TreeDiff, "parsanol/tree_diff"
+
+  # Prepare the library for work in non-main Ractors, ON THE MAIN
+  # RACTOR, before the workers start (ruby#727, ruby#729).
+  #
+  # A worker cannot load code: on Ruby < 3.4 an autoload or +require+
+  # raises Ractor::UnsafeError there, and on every Ruby a +require+
+  # through RubyGems raises IsolationError / LoadError in a worker — the
+  # activation monitor is not shareable and the worker's load path is
+  # not the gem's. This resolves, once and on the main Ractor, the
+  # library's autoloads, the default gems its parse path reaches
+  # (digest/md5, strscan, json, set) and the native extension, so a cold
+  # worker only ever references constants that already exist. It also
+  # switches on the compiled-VM fast path for those workers, which the
+  # parse path skips while the VM is unloaded (it must not load it
+  # itself — see Atoms::Base#parse).
+  #
+  # Opt-in and idempotent: it costs the eager load (`require "parsanol"`
+  # stays lazy for everyone else), so it is not run at require time.
+  #
+  #   Parsanol.prepare_ractors!
+  #   Ractor.new(input) { |i| MyParser.new.parse(i) }
+  #
+  # @return [Boolean] true when the preparation ran; false when called
+  #   from a non-main Ractor, where it cannot work
+  def prepare_ractors!
+    RactorSupport.prepare_ractors!
+  end
+  module_function :prepare_ractors!
 end
 
 require "parsanol/version"
