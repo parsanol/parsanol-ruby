@@ -31,6 +31,15 @@ module Parsanol
       @mutex = Mutex.new
       @next_id = 1_000_000 # Start high to avoid conflicts with Rust-side IDs
 
+      # The registry above is MAIN-RACTOR STATE: the table and its Mutex
+      # are not shareable, so a non-main Ractor can neither register a
+      # callback nor read, change or clear the registry — reading `@mutex`
+      # there is a `Ractor::IsolationError`. Every registry API therefore
+      # answers with one explicit `UnsupportedGrammar` instead, exactly as
+      # `register` always has (#731); see `ensure_main_ractor!` below.
+      # Dynamic atoms stay a main-Ractor feature: a worker's grammar that
+      # needs one is refused by the serializer as unsupported.
+
       class << self
         # Register a Ruby block as a dynamic callback
         #
@@ -48,10 +57,7 @@ module Parsanol
         #   })
         #
         def register(block, description: nil)
-          unless Parsanol::RactorSupport.main_ractor?
-            raise Parsanol::Native::UnsupportedGrammar,
-                  "dynamic atoms are not supported in non-main Ractors"
-          end
+          ensure_main_ractor!
           unless Parsanol::Native::Parser.extension_loaded?
             raise Parsanol::Native::UnsupportedGrammar,
                   "dynamic atoms require the native extension: the ffi tier does " \
@@ -80,6 +86,8 @@ module Parsanol
         # @return [Boolean] True if the callback was found and removed
         #
         def unregister(callback_id)
+          ensure_main_ractor!
+
           # Remove from Rust FFI
           Native.unregister_callback(callback_id)
 
@@ -95,6 +103,8 @@ module Parsanol
         # @return [String, nil] The description or nil if not found
         #
         def description(callback_id)
+          ensure_main_ractor!
+
           # Try Ruby-side first
           ruby_desc = @mutex.synchronize do
             @callbacks[callback_id]&.dig(:description)
@@ -120,6 +130,8 @@ module Parsanol
         # registered by other code. Use with caution.
         #
         def clear
+          ensure_main_ractor!
+
           Native.clear_callbacks
           @mutex.synchronize { @callbacks.clear }
         end
@@ -130,6 +142,8 @@ module Parsanol
         # @return [Boolean] True if registered
         #
         def registered?(callback_id)
+          ensure_main_ractor!
+
           @mutex.synchronize { @callbacks.key?(callback_id) } ||
             Native.has_callback(callback_id)
         end
@@ -191,6 +205,21 @@ module Parsanol
           # (ctx.captures[:k] = v) into the parse's capture state,
           # where backtracking scopes discard them on branch failure.
           [result, ctx.captures]
+        end
+
+        private
+
+        # The worker guard every registry API shares (#731): the guard
+        # runs BEFORE any FFI call or registry read, so a non-main Ractor
+        # gets one clear `UnsupportedGrammar` and never a half-performed
+        # mutation followed by `Ractor::IsolationError`.
+        def ensure_main_ractor!
+          return if Parsanol::RactorSupport.main_ractor?
+
+          raise Parsanol::Native::UnsupportedGrammar,
+                "dynamic atoms are not supported in non-main Ractors: " \
+                "callbacks are registered, inspected and cleared on the " \
+                "main Ractor only"
         end
       end
     end

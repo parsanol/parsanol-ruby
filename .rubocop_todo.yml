@@ -39,7 +39,6 @@ Lint/ConstantDefinitionInBlock:
     - 'spec/parsanol/atoms/entity_spec.rb'
     - 'spec/parsanol/auto_optimize_spec.rb'
     - 'spec/parsanol/convenience_spec.rb'
-    - 'spec/parsanol/options/zero_copy_spec.rb'
     - 'spec/parsanol/parser_spec.rb'
     - 'spec/parsanol/transform_spec.rb'
     - 'spec/performance_spec.rb'
@@ -189,7 +188,6 @@ Naming/MethodParameterName:
     - 'lib/parsanol/source/line_cache.rb'
     - 'spec/acceptance/regression_spec.rb'
     - 'spec/parsanol/atoms/str_spec.rb'
-    - 'spec/parsanol/options/zero_copy_spec.rb'
 
 # Offense count: 7
 # Configuration parameters: Mode, AllowedMethods, AllowedPatterns, AllowBangMethods, WaywardPredicates.
@@ -220,7 +218,6 @@ RSpec/AnyInstance:
 # Offense count: 2
 RSpec/BeforeAfterAll:
   Exclude:
-    - 'spec/parsanol/options/zero_copy_spec.rb'
     - 'spec/performance/native_benchmark_spec.rb'
 
 # Offense count: 66
@@ -249,7 +246,6 @@ RSpec/IndexedLet:
 # Configuration parameters: AssignmentOnly.
 RSpec/InstanceVariable:
   Exclude:
-    - 'spec/parsanol/options/zero_copy_spec.rb'
     - 'spec/parsanol/source_spec.rb'
 
 # Offense count: 39
@@ -263,7 +259,6 @@ RSpec/LeakyConstantDeclaration:
     - 'spec/parsanol/atoms/entity_spec.rb'
     - 'spec/parsanol/auto_optimize_spec.rb'
     - 'spec/parsanol/convenience_spec.rb'
-    - 'spec/parsanol/options/zero_copy_spec.rb'
     - 'spec/parsanol/parser_spec.rb'
     - 'spec/parsanol/transform_spec.rb'
     - 'spec/performance_spec.rb'
@@ -343,7 +338,6 @@ RSpec/SpecFilePathFormat:
     - 'spec/parsanol/choice_optimizer_spec.rb'
     - 'spec/parsanol/cut_inserter_spec.rb'
     - 'spec/parsanol/lookahead_optimizer_spec.rb'
-    - 'spec/parsanol/options/zero_copy_spec.rb'
     - 'spec/parsanol/parslet_spec.rb'
     - 'spec/parsanol/pool_spec.rb'
     - 'spec/parsanol/transform/context_spec.rb'
