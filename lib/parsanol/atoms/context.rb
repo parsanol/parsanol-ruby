@@ -260,7 +260,11 @@ module Parsanol
       # Pre-allocated result constants
       SUCCESS_RESULT = [true, nil].freeze
       ERROR_RESULT = [false, nil].freeze
-      TRIVIA_ERROR = [false, Cause::TriviaCause.instance].freeze
+      # Shareable: a non-main Ractor's trivia error path returns it too,
+      # which deep-freezes the TriviaCause singleton (ruby#719).
+      TRIVIA_ERROR = Parsanol::RactorSupport.shareable_value(
+        [false, Cause::TriviaCause.instance],
+      ).freeze
 
       # Reports an error at a specific position.
       #

@@ -24,8 +24,10 @@ module Parsanol
       # characters: Alphabetic + M + Nd + Pc + Join_Control).
       WORD_CHAR_PATTERN = '[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]'
 
-      # One code point against the word set.
-      WORD_CHAR = Regexp.new("\\A#{WORD_CHAR_PATTERN}\\z")
+      # One code point against the word set. Frozen so it is shareable: a
+      # non-main Ractor applies boundary atoms too (Context law — global
+      # read-only content is shared; ruby#719).
+      WORD_CHAR = Regexp.new("\\A#{WORD_CHAR_PATTERN}\\z").freeze
 
       attr_reader :positive
 

@@ -9,6 +9,28 @@ rescue LoadError
   # AE not available
 end
 
+# Ruby < 3.4 cannot autoload a constant inside a non-main Ractor
+# (Ractor::UnsafeError): a Ractor spec that runs a library path on a
+# cold Ractor passes only when an earlier example happened to load the
+# constant first. Resolve the library's autoloads here — on the main
+# Ractor, once per test process — so the Ractor specs do not depend on
+# example order.
+def warm_ractor_autoloads(mod = Parsanol, seen = {}.compare_by_identity)
+  return if seen[mod]
+
+  seen[mod] = true
+  mod.constants(false).each do |name|
+    value = begin
+      mod.const_get(name)
+    rescue StandardError, LoadError
+      next
+    end
+    warm_ractor_autoloads(value, seen) if value.is_a?(Module)
+  end
+end
+
+warm_ractor_autoloads if RUBY_VERSION < "3.4"
+
 RSpec.configure do |config|
   # Allow both old and new syntax for backward compatibility
   config.expect_with :rspec do |expectations|

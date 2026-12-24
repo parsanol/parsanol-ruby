@@ -132,13 +132,21 @@ module Parsanol
       # Enable automatic rule optimization for all rules in this parser.
       # @param enable [Boolean] whether to enable optimization
       def optimize_rules!(enable = true)
-        @optimize_rules = enable
+        if Parsanol::RactorSupport.main_ractor?
+          @optimize_rules = enable
+        else
+          Parsanol::Context.current.class_optimize_rules[self] = enable
+        end
+        enable
       end
 
       # Check if rule optimization is enabled.
       # @return [Boolean]
       def optimize_rules?
         # Read without writing (see Parsanol::ClassMethods#optimize_rules?).
+        local = Parsanol::Context.current.class_optimize_rules[self]
+        return local unless local.nil?
+
         @optimize_rules.nil? ? false : @optimize_rules
       end
     end

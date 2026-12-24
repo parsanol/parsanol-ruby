@@ -77,6 +77,64 @@ RSpec.describe "Ractor safety: the Context architecture",
       expect(ractor_result(ractor)).to eq("Set")
     end
 
+    # ruby#718: the class-level rule write lands in the Ractor's Context.
+    it "defines a transform's class-level rules inside a non-main Ractor" do
+      ractor = Ractor.new do
+        transform = Class.new(Parsanol::Transform) do
+          rule(doc: simple(:d)) { d.to_s.upcase }
+        end
+        transform.new.apply({ doc: "ab" })
+      end
+      expect(ractor_result(ractor)).to eq("AB")
+    end
+
+    # ruby#719: the word-boundary regexp is shareable global content.
+    it "applies a word-boundary atom in a non-main Ractor" do
+      source = <<~PARG
+        grammar RactorBoundary version "1.0.0" edition "v2" {
+          kw = \\b %i"if" \\b
+          entry kw: kw
+        }
+      PARG
+      envelope = Parsanol::PARG::Compiler.compile(Parsanol::PARG::Parser.new(source).parse).envelope
+      artifact = Parsanol::PARG::Artifact.from_json(JSON.generate(envelope))
+      Ractor.make_shareable(artifact)
+
+      ractor = Ractor.new(artifact) { |shared| shared.parse("kw", "if", mode: :ruby).to_s }
+      expect(ractor_result(ractor)).to eq("if")
+    end
+
+    # ruby#719: the deep-frozen tables are readable from every Ractor.
+    it "reads the global read-only tables from a non-main Ractor" do
+      ractor = Ractor.new do
+        [
+          Parsanol::Atoms::Context::TRIVIA_ERROR.first,
+          Parsanol::Cause::TriviaCause.instance.trivia?,
+          Parsanol::PARG::Visitor::CHILDREN.size,
+          Parsanol::PARG::Lsp::COMPLETION_KEYWORDS.size,
+          Parsanol::PARG::Lsp::SNIPPETS.size,
+          Parsanol::PARG::Lsp::KEYWORDS.size,
+        ]
+      end
+
+      keywords = Parsanol::PARG::Lsp::KEYWORDS.size
+      expect(ractor_result(ractor)).to eq([false, true, 17, keywords, 12, keywords])
+    end
+
+    # ruby#721: a worker's configuration override is its own Context entry.
+    it "keeps a worker's configuration overrides in its own Context" do
+      ractor = Ractor.new do
+        Parsanol::VM.trace_destination = :worker_trace
+        Parsanol::PARG::Artifact.verify_json_with_engine = false
+        [Parsanol::VM.trace_destination, Parsanol::PARG::Artifact.verify_json_with_engine]
+      end
+      expect(ractor_result(ractor)).to eq([:worker_trace, false])
+
+      # The main Ractor's values are untouched.
+      expect(Parsanol::VM.trace_destination).to be_nil
+      expect(Parsanol::PARG::Artifact.verify_json_with_engine).to be(true)
+    end
+
     it "parses from a shareable (frozen) artifact in a non-main Ractor" do
       source = <<~PARG
         grammar RactorArtifact version "1" {

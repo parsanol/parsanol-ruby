@@ -133,7 +133,25 @@ module Parsanol
       # `pc/pos/op` lines there for the duration of a parse. The CLI
       # sets it around a single parse and resets it; the hot path is
       # untouched while it is nil.
-      attr_accessor :trace_destination
+      #
+      # A non-main Ractor may not write a class instance variable, so its
+      # setting lives in its own Context (ruby#721); the main Ractor's IO
+      # is not readable from a worker (unshareable), hence the guard.
+      def trace_destination
+        local = Parsanol::Context.current.vm_trace_destination
+        return local unless local.nil?
+        return nil unless Parsanol::RactorSupport.main_ractor?
+
+        @trace_destination
+      end
+
+      def trace_destination=(destination)
+        if Parsanol::RactorSupport.main_ractor?
+          @trace_destination = destination
+        else
+          Parsanol::Context.current.vm_trace_destination = destination
+        end
+      end
 
       # Compiled-program and heavy-flag caches, keyed by the root atom
       # object itself (identity semantics — two structurally identical

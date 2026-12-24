@@ -511,6 +511,12 @@ accessors are the caches the library uses at runtime: `parser_caches`,
 `batch_decoder_state`, `preprocess_operations`, `zero_copy_output_types`,
 `unsupported_warnings`, `native_expressible`, `first_sets`, and
 `artifact_state` (per-artifact derived state, weak-keyed on Ruby >= 3.3).
+Class-level declarations made inside a worker — `skip`
+(`parser_skip_settings`), `Transform.rule` (`transform_class_rules`),
+`optimize_rules!` (`class_optimize_rules`) — and a worker's configuration
+overrides (`vm_trace_destination`, `artifact_verify_json_with_engine`) are
+Context information too: they apply inside that Ractor, and the main
+Ractor's declarations stay the shareable class-level defaults.
 
 The tree-transformation bindings context lives at
 `Parsanol::Transform::Context` (the `Parsanol::Context` name is the runtime
@@ -526,12 +532,28 @@ ractor.respond_to?(:value) ? ractor.value : ractor.take   # => {}
 artifact = Parsanol::PARG::Artifact.load("demo.artifact.json")
 Ractor.make_shareable(artifact)
 Ractor.new(artifact) { |a| a.parse("identifier", "iso 12345") }
+
+# A skip grammar declared and parsed inside the worker:
+Ractor.new do
+  Class.new(Parsanol::Parser) do
+    rule(:spaces) { match("[ \t]").repeat(1) }
+    rule(:word) { match("[a-z]").repeat(1) }
+    rule(:doc) { word >> str(",") >> word }
+    skip :spaces
+    root :doc
+  end.new.parse("alpha , beta")
+end
 ----
 
 NOTE: The rule DSL defines methods from Procs, and Ruby binds such a method
 to the Ractor that created the Proc — define a `Parsanol::Parser` class
 inside the Ractor that parses with it (or parse through a grammar handle,
 or through a PARG artifact).
+
+NOTE: On Ruby < 3.4 a non-main Ractor cannot autoload a constant or call
+`require` (`Ractor::UnsafeError`), and the extension itself loads from the
+main Ractor. Reference the constants a worker will touch on the main Ractor
+first (a parse there is enough); Ruby 3.4+ loads from any Ractor.
 
 [[captures]]
 == Captures, Scopes, and Dynamic Atoms

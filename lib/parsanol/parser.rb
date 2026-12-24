@@ -34,6 +34,12 @@ module Parsanol
   class Parser < Parsanol::Atoms::Base
     include Parsanol
 
+    # The unset skip declaration (frozen shareable): the readers return
+    # its nil fields.
+    EMPTY_SKIP_SETTINGS = {
+      rule_name: nil, captures: nil, whitespace: nil, exempt: nil
+    }.freeze
+
     class << self
       # Declares the root (entry point) rule for this parser.
       # The root is where parsing begins when #parse is called.
@@ -99,35 +105,51 @@ module Parsanol
       #   skip :trivia, capture: { line_comment: :line_comment }
       #
       def skip(rule_name, capture: nil, whitespace: nil, exempt: nil)
-        @skip_rule_name = rule_name
-        @skip_captures = capture
-        @skip_whitespace = whitespace
-        @skip_exempt = exempt
+        settings = Parsanol::RactorSupport.shareable_value(
+          { rule_name: rule_name, captures: capture,
+            whitespace: whitespace, exempt: exempt },
+        )
+        if Parsanol::RactorSupport.main_ractor?
+          @skip_settings = settings
+        else
+          Parsanol::Context.current.parser_skip_settings[self] = settings
+        end
         nil
+      end
+
+      # The declared skip settings (a shareable Hash). The main Ractor's
+      # declaration is the class instance variable; a declaration made
+      # inside a non-main Ractor (which may not write a class instance
+      # variable) lives in that Ractor's Context (ruby#718).
+      def skip_settings
+        local = Parsanol::Context.current.parser_skip_settings[self]
+        return local if local
+
+        @skip_settings || EMPTY_SKIP_SETTINGS
       end
 
       # The declared skip rule name, or nil (class-level; subclasses
       # inherit unless they declare their own).
       def skip_rule_name
-        @skip_rule_name
+        skip_settings[:rule_name]
       end
 
       # The declared capturer map ({rule => kind label}), or nil —
       # see {.skip}.
       def skip_captures
-        @skip_captures
+        skip_settings[:captures]
       end
 
       # The declared whitespace kind (units matching no capturer
       # record under it), or nil — see {.skip}.
       def skip_whitespace
-        @skip_whitespace
+        skip_settings[:whitespace]
       end
 
       # The declared exemption list (rule names whose bodies build
       # without injection), or nil — see {.skip}.
       def skip_exempt
-        @skip_exempt
+        skip_settings[:exempt]
       end
     end
 
