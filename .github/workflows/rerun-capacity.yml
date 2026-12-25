@@ -1,0 +1,55 @@
+---
+name: Auto-rerun capacity-cancelled jobs
+
+# GitHub cancels hosted-runner jobs whose runner is never acquired
+# ("The job was not acquired by Runner of type hosted even after
+# multiple attempts") — in practice the macOS arm64 pool, which cost
+# every PR and both 1.8.21.x releases a manual `gh run rerun --failed`
+# (parsanol-ruby#741). Re-run the failed jobs when EVERY non-success
+# job of the run ended that way; the run_attempt bound stops the loop.
+on:
+  workflow_run:
+    workflows: ["CI", "Release", "Build gems"]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  rerun:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Re-run when every failure is a runner-capacity cancel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          failed=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" --paginate \
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id' || true)
+          if [ -z "$failed" ]; then
+            echo "no failed jobs to inspect"
+            exit 0
+          fi
+          count=0
+          for job in $failed; do
+            message=$(gh api "repos/${REPO}/check-runs/${job}/annotations" \
+              --jq '.[] | select(.annotation_level == "failure") | .message' 2>/dev/null || true)
+            case "$message" in
+              *"not acquired by Runner of type hosted"*)
+                count=$((count + 1))
+                ;;
+              *)
+                echo "job ${job} failed for another reason: ${message}"
+                exit 0
+                ;;
+            esac
+          done
+          echo "${count} capacity-cancelled job(s) — re-running"
+          gh run rerun "${RUN_ID}" --failed

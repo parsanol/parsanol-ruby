@@ -83,11 +83,17 @@ module Parsanol
                 "Run `rake compile` to build the extension."
         end
 
-        Parsanol::Native.parse_batch_parallel(
-          grammar_json,
-          inputs,
-          num_threads: config.num_threads,
-        )
+        # The rayon door (parse_batch_parallel) is not exported to Ruby
+        # today (parsanol-ruby#738): parse the inputs through the native
+        # engine from a Ruby worker pool instead — the JSON grammar is a
+        # plain String, the same door parsing uses.
+        if worker_count(inputs, config) <= 1
+          return inputs.map { |input| parse_one(grammar_json, input) }
+        end
+
+        run_pool(inputs, worker_count(inputs, config)) do |input|
+          parse_one(grammar_json, input)
+        end
       end
 
       # Parse multiple inputs in parallel with transformation.
@@ -122,6 +128,46 @@ config: Config.new)
         cores = available_cores
         # Don't use more threads than inputs
         [cores, input_count].min
+      end
+
+      private
+
+      # One input against the JSON grammar: a parse failure is a per-input
+      # result (the batch contract), not an exception.
+      def parse_one(grammar_json, input)
+        Parsanol::Native.parse(grammar_json, input)
+      rescue Parsanol::ParseFailed => e
+        e
+      end
+
+      # The workers to spread +inputs+ over: the configured count (or
+      # one per core), never more than the inputs, never below one.
+      def worker_count(inputs, config)
+        threads = (config.num_threads || optimal_threads(inputs.size)).to_i
+        threads = 1 if threads < 1
+        [threads, inputs.size].min
+      end
+
+      # Run the block over +inputs+ on +threads+ workers; results keep the
+      # input order.
+      def run_pool(inputs, threads)
+        queue = Queue.new
+        inputs.each_with_index { |input, index| queue << [index, input] }
+        results = Array.new(inputs.size)
+        workers = Array.new(threads) do
+          Thread.new do
+            loop do
+              index, input = begin
+                queue.pop(true)
+              rescue ThreadError
+                break
+              end
+              results[index] = yield(input)
+            end
+          end
+        end
+        workers.each(&:join)
+        results
       end
     end
   end

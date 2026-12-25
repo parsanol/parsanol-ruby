@@ -1,3 +1,8 @@
+NOTE: this file is historical (through 1.3.0). Release notes for later
+versions live at https://github.com/parsanol/parsanol-ruby/releases (the
+gemspec's changelog_uri). The engine-side changelog is the parsanol-rs
+CHANGELOG.
+
 == Parsanol 1.3.0 (unreleased)
 
 Breaking changes:

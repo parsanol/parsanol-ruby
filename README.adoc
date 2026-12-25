@@ -742,7 +742,7 @@ Parse multiple inputs using all CPU cores:
 ----
 require 'parsanol/parallel'
 
-grammar = MyParser.new.serialize_grammar
+grammar = Parsanol::Native::Parser.serialize_grammar(MyParser.new.root)
 inputs = Dir.glob("*.json").map { |f| File.read(f) }
 
 # Parse all files in parallel
@@ -755,6 +755,11 @@ config = Parsanol::Parallel::Config.new
 
 results = Parsanol::Parallel.parse_batch(grammar, inputs, config: config)
 ----
+
+The batch runs on a Ruby worker pool over the native engine (the
+engine's own rayon batch door is not exported to Ruby yet), results keep
+the input order, and a failing input comes back as a
+`Parsanol::ParseFailed` in its slot instead of raising.
 
 [[infix-expressions]]
 == Infix Expression Parsing
