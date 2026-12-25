@@ -301,9 +301,10 @@ jobs:
       # Ruby 4.1 platform gems are withheld (ruby#701): docker-rake-compiler-dock-1.13
       # carries 4.1.0-preview1, whose binary ABI is incompatible with 4.1.0-preview2
       # (LoadError: incompatible ABI version of binary). No rbsys/* image carries
-      # preview2. Restore `4.1.0:` in RUBY_CC_VERSION when an image built against
-      # preview2 (or 4.1.0 final) exists; smoke-ruby-41 loads the 4.1 binary as
-      # soon as one rides the gem again.
+      # preview2. The Ruby 4.1 library ships from the ruby41 job below instead,
+      # compiled natively on a Ruby 4.1 runner (ruby#756); `4.1.0:` can return
+      # here, and the ruby41 job retire, when an image built against preview2
+      # (or 4.1.0 final) exists.
       # rb_sys 0.9.130 pins rake-compiler-dock 1.12.0, whose cross-rubies map
       # and image have no Ruby 4.1: pass the ruby set via RUBY_CC_VERSION, which
       # rb-sys-dock reads directly when --ruby-versions is omitted, and select
@@ -328,6 +329,76 @@ jobs:
         with:
           name: cross-gem-${{ matrix.ruby-platform }}
           path: pkg/*-${{ matrix.ruby-platform }}.gem
+          if-no-files-found: error
+
+  # The Ruby 4.1 library for the published platform gems (ruby#756): the
+  # cross-gem build above stops at 4.0 (the dock image's 4.1 is
+  # 4.1.0-preview1, ABI 5 — ruby#701), while the platform gems keep the
+  # gemspec's uncapped floor and therefore install on Ruby 4.1, where the
+  # missing lib/parsanol/4.1 library silently routes every parse through the
+  # ffi tier (dynamic atoms raise there). Compile the 4.1 extension natively
+  # on the four runners ruby/setup-ruby builds 4.1 for and splice it into the
+  # platform gem; gem-build.yml's ruby41 job is the same build on the branch
+  # train, so the two cannot diverge.
+  ruby41:
+    name: Build the Ruby 4.1 library (${{ matrix.platform }})
+    needs: [prepare-version, build]
+    if: needs.prepare-version.outputs.release == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: x86_64-linux-gnu
+            runner: ubuntu-22.04
+          - platform: aarch64-linux-gnu
+            runner: ubuntu-22.04-arm
+          - platform: arm64-darwin
+            runner: macos-15
+          - platform: x86_64-darwin
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-version.outputs.sha }}
+
+      # setup-ruby's "4.1" is 4.1.0-preview2 today and becomes 4.1.0 final
+      # once ruby-builder publishes it; both are ABI 8, so either builds a
+      # library every Ruby 4.1 loads (a released Ruby compiles no ABI gate).
+      - uses: oxidize-rb/actions/setup-ruby-and-rust@v1
+        with:
+          ruby-version: "4.1"
+          bundler-cache: true
+          cargo-cache: true
+          cache-version: v2 # rs#305: stale ext caches masked real failures
+
+      - name: Compile the Ruby 4.1 native extension
+        run: bundle exec rake compile
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cross-gem-${{ matrix.platform }}
+          path: pkg-cross/
+
+      - name: Add the Ruby 4.1 library to the platform gem
+        run: |
+          set -euo pipefail
+          gem_file="$(find pkg-cross -maxdepth 1 -name '*.gem' | head -n 1)"
+          test -n "$gem_file"
+          native="$(find lib/parsanol -maxdepth 1 -name 'parsanol_native.*' | head -n 1)"
+          test -n "$native"
+          rel="lib/parsanol/4.1/$(basename "$native")"
+          ruby .github/scripts/inject_native.rb "$gem_file" "$native" "$rel" pkg/
+
+      # The 4.1 library is required here, not optional: a platform gem that
+      # reaches the release without it is exactly the ruby#756 failure.
+      - name: Assert both engine tiers and the Ruby 4.1 library ride the gem
+        run: ruby .github/scripts/assert_bundled_engine.rb --with-ruby41 pkg/*.gem
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ruby41-gem-${{ matrix.platform }}
+          path: pkg/*.gem
           if-no-files-found: error
 
   # Ruby >= 3.2 (our floor) never shipped a legacy-MinGW build: the
@@ -361,91 +432,119 @@ jobs:
           path: pkg/*-x64-mingw32.gem
           if-no-files-found: error
 
-  # Smoke test Linux x86_64 gem
-
+  # Smoke test Linux x86_64 gem. Both legs install the gem that publishes —
+  # the ruby41 job's, the cross-gem artifact plus the Ruby 4.1 library — so
+  # the rebuilt package is proven to install on Ruby 3.4 too.
+  # PARSANOL_REQUIRE_NATIVE makes test_installed_gem.rb fail unless the MRI
+  # extension is the loaded tier: the ffi tier a Ruby 4.1 install fell back
+  # to is the ruby#756 failure.
   smoke-linux:
     name: Smoke test Linux x86_64
-    needs: build
+    needs: [build, ruby41]
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby-version: ["3.4", "4.1"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "3.4"
+          ruby-version: ${{ matrix.ruby-version }}
 
       - uses: actions/download-artifact@v4
         with:
-          name: cross-gem-x86_64-linux-gnu
+          name: ruby41-gem-x86_64-linux-gnu
           path: pkg/
 
       - name: Install and test gem
+        env:
+          PARSANOL_REQUIRE_NATIVE: ${{ matrix.ruby-version == '4.1' && '1' || '0' }}
         run: |
           gem install pkg/parsanol-*.gem --verbose
           ruby .github/scripts/test_installed_gem.rb
 
-  # Smoke test Linux ARM64 gem
+  # Smoke test Linux ARM64 gem (4.1 leg: see smoke-linux)
   smoke-linux-arm:
     name: Smoke test Linux ARM64
-    needs: build
+    needs: [build, ruby41]
     runs-on: ubuntu-22.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby-version: ["3.4", "4.1"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "3.4"
+          ruby-version: ${{ matrix.ruby-version }}
 
       - uses: actions/download-artifact@v4
         with:
-          name: cross-gem-aarch64-linux-gnu
+          name: ruby41-gem-aarch64-linux-gnu
           path: pkg/
 
       - name: Install and test gem
+        env:
+          PARSANOL_REQUIRE_NATIVE: ${{ matrix.ruby-version == '4.1' && '1' || '0' }}
         run: |
           gem install pkg/parsanol-*.gem --verbose
           ruby .github/scripts/test_installed_gem.rb
 
-  # Smoke test macOS Apple Silicon gem
+  # Smoke test macOS Apple Silicon gem (4.1 leg: see smoke-linux)
   smoke-macos-arm:
     name: Smoke test macOS ARM64
-    needs: build
+    needs: [build, ruby41]
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby-version: ["3.4", "4.1"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "3.4"
+          ruby-version: ${{ matrix.ruby-version }}
 
       - uses: actions/download-artifact@v4
         with:
-          name: cross-gem-arm64-darwin
+          name: ruby41-gem-arm64-darwin
           path: pkg/
 
       - name: Install and test gem
+        env:
+          PARSANOL_REQUIRE_NATIVE: ${{ matrix.ruby-version == '4.1' && '1' || '0' }}
         run: |
           gem install pkg/parsanol-*.gem --verbose
           ruby .github/scripts/test_installed_gem.rb
 
-  # Smoke test macOS Intel gem
+  # Smoke test macOS Intel gem (4.1 leg: see smoke-linux)
   smoke-macos-intel:
     name: Smoke test macOS x86_64
-    needs: build
+    needs: [build, ruby41]
     runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby-version: ["3.4", "4.1"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "3.4"
+          ruby-version: ${{ matrix.ruby-version }}
 
       - uses: actions/download-artifact@v4
         with:
-          name: cross-gem-x86_64-darwin
+          name: ruby41-gem-x86_64-darwin
           path: pkg/
 
       - name: Install and test gem
+        env:
+          PARSANOL_REQUIRE_NATIVE: ${{ matrix.ruby-version == '4.1' && '1' || '0' }}
         run: |
           gem install pkg/parsanol-*.gem --verbose
           ruby .github/scripts/test_installed_gem.rb
@@ -494,19 +593,19 @@ jobs:
           gem install pkg/parsanol-*.gem --verbose
           ruby .github/scripts/test_installed_gem.rb
 
-  # Smoke test the Ruby 4.1 native binary when the gem carries one
-  # (ruby#701/#704): the 1.8.20.5-.7 4.1 binaries were built against
-  # 4.1.0-preview1 and fail on 4.1.0-preview2 with "incompatible ABI
-  # version of binary" — no release job ever loaded the 4.1 binary.
-  # setup-ruby's 4.1 resolves to 4.1.0-preview2. While the 4.1 entry is
-  # withheld from RUBY_CC_VERSION (no preview2-capable dock image) the
-  # platform gem's required_ruby_version is ">= 3.2, < 4.1.dev", so gem
-  # install refuses it on 4.1 altogether: unpack to inspect whether a 4.1
-  # binary rides the gem; absent passes, present installs on 4.1 and loads
-  # it so an ABI-mismatched binary fails the release.
+  # Load the Ruby 4.1 native binary before it is published (ruby#701/#704):
+  # the 1.8.20.5-.7 4.1 binaries were built against 4.1.0-preview1 and fail
+  # on 4.1.0-preview2 with "incompatible ABI version of binary", and no
+  # release job ever loaded them.
+  #
+  # The 4.1 library is built by the ruby41 job, so its absence fails the
+  # release: the platform gems admit Ruby 4.1, and without the library a 4.1
+  # install silently runs the ffi tier (ruby#756). The direct require also
+  # loads the binary by path, which is what an ABI mismatch answers with
+  # "incompatible ABI version of binary".
   smoke-ruby-41:
     name: Smoke test Ruby 4.1 ABI
-    needs: build
+    needs: [build, ruby41]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -517,23 +616,30 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: cross-gem-x86_64-linux-gnu
+          name: ruby41-gem-x86_64-linux-gnu
           path: pkg/
 
-      - name: Load the Ruby 4.1 native binary when the gem carries one
+      - name: The Ruby 4.1 library rides the gem and loads
         run: |
+          set -euo pipefail
           unpacked=$(mktemp -d)
           gem unpack pkg/parsanol-*.gem --target "$unpacked"
-          if find "$unpacked" -path '*/lib/parsanol/4.1/parsanol_native.*' | grep -q .; then
-            gem install pkg/parsanol-*.gem --verbose
-            ruby -e 'require "parsanol/4.1/parsanol_native"; puts "Ruby 4.1 native binary loaded"'
-          else
-            echo "no Ruby 4.1 binary in this gem (withheld: no preview2-capable dock image)"
-          fi
+          binary="$(find "$unpacked" -path '*/lib/parsanol/4.1/parsanol_native.*')"
+          test -n "$binary" || { echo "::error::no Ruby 4.1 library in the gem (ruby#756)"; exit 1; }
+          echo "Ruby 4.1 library: ${binary#"$unpacked"/}"
+          gem install pkg/parsanol-*.gem --verbose
+          ruby -e 'require "parsanol/4.1/parsanol_native"; puts "Ruby 4.1 native binary loaded"'
+
+      # The tier the installed gem picks, and the dynamic atoms the ffi tier
+      # cannot register (the plurimath Ruby 4.1 failure).
+      - name: Parse through the Ruby 4.1 native tier
+        env:
+          PARSANOL_REQUIRE_NATIVE: "1"
+        run: ruby .github/scripts/test_installed_gem.rb
 
   release:
     name: Release
-    needs: [prepare-version, build, stub-x64-mingw32, smoke-linux, smoke-linux-arm, smoke-macos-arm, smoke-macos-intel, smoke-windows, smoke-windows-arm, smoke-ruby-41]
+    needs: [prepare-version, build, ruby41, stub-x64-mingw32, smoke-linux, smoke-linux-arm, smoke-macos-arm, smoke-macos-intel, smoke-windows, smoke-windows-arm, smoke-ruby-41]
     if: needs.prepare-version.outputs.release == 'true'
     runs-on: ubuntu-22.04
     steps:
@@ -555,11 +661,31 @@ jobs:
           merge-multiple: true
           path: pkg/
 
+      # The four Ruby 4.1-capable platforms publish as the gems the ruby41 job
+      # spliced the 4.1 library into (ruby#756); the cross-gem originals stay
+      # unpublished. Same name, same version, so the copy replaces them.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ruby41-gem-*
+          merge-multiple: true
+          path: pkg-ruby41/
+
+      - name: Use the platform gems that carry the Ruby 4.1 library
+        run: |
+          set -euo pipefail
+          ls -l pkg-ruby41/
+          cp pkg-ruby41/*.gem pkg/
+
       - name: Package source gem
         run: bundle exec rake gem:native:any
 
       - name: List built gems
         run: ls -la pkg/
+
+      # The pushed set, guarded as a whole: every platform gem carries both
+      # engine tiers, and the four Ruby 4.1 platforms the 4.1 library.
+      - name: Assert every published platform gem carries its engines
+        run: ruby .github/scripts/assert_bundled_engine.rb --with-ruby41 pkg/*.gem
 
       - name: Configure RubyGems credentials for Trusted Publishing
         uses: rubygems/configure-rubygems-credentials@main
