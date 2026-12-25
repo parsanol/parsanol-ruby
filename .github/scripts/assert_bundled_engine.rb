@@ -7,26 +7,30 @@
 # the x64-mingw32 stub is lib-only by design; neither carries an engine.
 # The same guard rides the logifos-ruby train (logifos-ruby#20), where it
 # was added after a release shipped platform gems with no engine in them.
-# With `--with-ruby41` it also requires the natively built Ruby 4.1 library
-# (see RUBY41_PLATFORMS).
+# The Linux and macOS gems carry the cross-built Ruby 4.1 library; with
+# `--with-ruby41` the four platforms the ruby41 job re-splices (see
+# RUBY41_PLATFORMS) are required to carry their natively built one.
 
 require "rubygems/package"
 
-RUBY_VERSIONS = %w[3.2 3.3 3.4 4.0].freeze
+RUBY_VERSIONS = %w[3.2 3.3 3.4 4.0 4.1].freeze
 ENGINELESS = %w[ruby x64-mingw32].freeze
-# Windows ARM64 has no Ruby 3.2 or 3.3 build: rake-compiler finds no rbconfig
-# for them and builds the extension for 3.4 and 4.0 alone. Those Rubies load
-# the vendored cdylib through the ffi tier.
-EXTENSION_VERSIONS = { "aarch64-mingw-ucrt" => %w[3.4 4.0] }.freeze
-# The Ruby 4.1 library is not cross-built: the dock image's 4.1 is
-# 4.1.0-preview1 (ABI 5), superseded by 4.1.0-preview2 and by the 4.1.0 final
-# release (ABI 8), so the cross-gem step stops at 4.0 (ruby#701, ruby#736).
-# A native ruby41 job compiles it on the four runners ruby/setup-ruby builds
-# 4.1 on (Windows has no 4.1 build yet) and splices
-# lib/parsanol/4.1/parsanol_native.{so,bundle} into the platform gem.
-# `--with-ruby41` requires that library for those four platforms: the raw
-# cross-gem artifact is guarded without it, the spliced gem, the Ruby 4.1
-# smokes and the release set with it.
+# The Windows platforms carry no Ruby 4.1 extension: Ruby 4.1 makes rb_len_t
+# 64-bit there (NEWS Feature #22400) and magnus passes c_long for lengths, so
+# the mingw 4.1 builds do not compile; Ruby 4.1 on Windows loads the vendored
+# cdylib through the ffi tier. Windows ARM64 also has no Ruby 3.2 or 3.3
+# build: rake-compiler finds no rbconfig for them and builds the extension
+# for 3.4 and 4.0 alone.
+EXTENSION_VERSIONS = {
+  "aarch64-mingw-ucrt" => %w[3.4 4.0],
+  "x64-mingw-ucrt" => %w[3.2 3.3 3.4 4.0]
+}.freeze
+# The Linux and macOS gems carry the Ruby 4.1 library cross-built on the
+# rake-compiler-dock 1.13.0.rc2 base (4.1.0-preview2 cross rubies, ABI 8 —
+# the ABI 4.1.0 final declares; ruby#736). The ruby41 job still compiles the
+# library natively on the four runners ruby/setup-ruby builds 4.1 on and
+# splices lib/parsanol/4.1/parsanol_native.{so,bundle} over the cross-built
+# one; `--with-ruby41` requires that library for those four platforms.
 RUBY41_PLATFORMS = %w[x86_64-linux-gnu aarch64-linux-gnu arm64-darwin x86_64-darwin].freeze
 # The extension takes the Ruby build's DLEXT (so on Linux and mingw, bundle
 # on darwin); the cdylib keeps the name cargo gives it.

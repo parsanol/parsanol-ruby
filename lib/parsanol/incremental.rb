@@ -23,9 +23,10 @@ module Parsanol
     # @param root_atom [Object] a grammar root atom (the same object
     #   a Parsanol::Parser rule produces)
     def initialize(root_atom)
-      # `available?` is also true through the ffi cdylib tier (a Ruby
-      # with no extension binary, e.g. 4.1 today): the session doors are
-      # the MRI extension's, so refuse here instead of NoMethodError-ing.
+      # `available?` is also true through the ffi cdylib tier (an MRI
+      # newer than the binaries its platform gem carries): the session
+      # doors are the MRI extension's, so refuse here instead of
+      # NoMethodError-ing.
       unless Native::Parser.extension_loaded?
         raise NativeUnavailable, "parsanol native extension not loaded"
       end
