@@ -284,8 +284,15 @@ module Parsanol
         result = context.err_at(self, input,
                                 UNCONSUMED_INPUT_MSG + preview.to_s.inspect, excess_pos)
         cause = result[1]
-        if cause.is_a?(Parsanol::Cause) && cause.position == excess_pos &&
-            Array(cause.expected).empty?
+        # The trivia stand-in is not a cause of this parse: while the
+        # consume-all duty reaches an injected trivia wrapper, `err_at`
+        # answers with the one shared, deep-frozen TRIVIA_ERROR
+        # (shareable for non-main Ractors, ruby#719) instead of calling
+        # the reporter. Its position (0) matches the excess position at
+        # the start of the input, and writing to it raised FrozenError
+        # in place of the parse failure (parsanol-ruby#747).
+        if cause.is_a?(Parsanol::Cause) && !cause.trivia? &&
+            cause.position == excess_pos && Array(cause.expected).empty?
           # Canonical label parity with the Rust engine's consumption
           # guard (`end of input`, parsanol-ruby#646).
           cause.expected = ["end of input"]
