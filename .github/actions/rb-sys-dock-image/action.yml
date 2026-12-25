@@ -1,0 +1,66 @@
+---
+name: rb-sys dock image
+description: >-
+  Build the rb-sys cross-build image for one ruby-platform on a
+  rake-compiler-dock base the published rbsys/* images do not carry yet, and
+  export RCD_IMAGE so oxidize-rb/actions/cross-gem runs inside it. The image
+  is oxidize-rb/rb-sys's docker/ recipe at a pinned commit; only its FROM
+  line moves to the given base.
+inputs:
+  platform:
+    description: "ruby-platform as the build matrix names it (x86_64-linux-gnu, arm64-darwin, ...)"
+    required: true
+  base:
+    description: "rake-compiler-dock-image version; the -mri-<platform> suffix is appended"
+    required: true
+  recipe-rev:
+    description: "oxidize-rb/rb-sys commit providing docker/Dockerfile.<platform> and docker/setup/"
+    required: true
+outputs:
+  image:
+    description: "The locally built image reference (also exported as RCD_IMAGE)"
+    value: ${{ steps.build.outputs.image }}
+runs:
+  using: composite
+  steps:
+    - name: Build the image
+      id: build
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+        BASE: ${{ inputs.base }}
+        RECIPE_REV: ${{ inputs.recipe-rev }}
+      run: |
+        set -euo pipefail
+
+        # ruby#710: the glibc linux gems are published as -linux-gnu, while
+        # the image recipe keeps rake-compiler-dock's unsuffixed names (the
+        # arm-linux image is the arm-unknown-linux-gnueabihf toolchain).
+        case "$PLATFORM" in
+          x86_64-linux-gnu) recipe=x86_64-linux ;;
+          aarch64-linux-gnu) recipe=aarch64-linux ;;
+          arm-linux-gnu) recipe=arm-linux ;;
+          *) recipe="$PLATFORM" ;;
+        esac
+
+        recipe_url="https://raw.githubusercontent.com/oxidize-rb/rb-sys/$RECIPE_REV/docker"
+        context="$RUNNER_TEMP/rb-sys-dock/$recipe"
+        mkdir -p "$context/setup"
+        curl -fsSL "$recipe_url/Dockerfile.$recipe" -o "$context/Dockerfile.$recipe"
+        for script in lib.sh osxcross-shebang.sh rustup.sh rubygems.sh cmake.sh rubybashrc.sh rb-sys-dock.sh delete-unused-files.sh; do
+          curl -fsSL "$recipe_url/setup/$script" -o "$context/setup/$script"
+          chmod +x "$context/setup/$script"
+        done
+
+        base_image="ghcr.io/rake-compiler/rake-compiler-dock-image:$BASE-mri-$recipe"
+        sed -i "s|^FROM .*|FROM $base_image|" "$context/Dockerfile.$recipe"
+        head -n 1 "$context/Dockerfile.$recipe"
+        grep -q "^FROM $base_image\$" "$context/Dockerfile.$recipe"
+
+        image="parsanol-dock/$recipe:$BASE"
+        docker build --platform linux/amd64 -t "$image" -f "$context/Dockerfile.$recipe" "$context"
+        # The base must carry the 4.1 cross ruby the build set names below.
+        docker run --rm --platform linux/amd64 "$image" sh -c 'ls /usr/local/rake-compiler/ruby | grep "^4\.1"'
+
+        echo "image=$image" >> "$GITHUB_OUTPUT"
+        echo "RCD_IMAGE=$image" >> "$GITHUB_ENV"

@@ -382,8 +382,8 @@ module Parsanol
       return false unless native_available_for_parse?
 
       # The ffi tier (JRuby/TruffleRuby, or an MRI whose platform gem
-      # carries no binary for this Ruby — e.g. Ruby 4.1 before a 4.1
-      # build exists) has no MRI grammar handles: serialize_grammar is
+      # carries no binary for this Ruby — one newer than the built set)
+      # has no MRI grammar handles: serialize_grammar is
       # the expressibility check and Native.parse routes to Ffi.parse.
       if Parsanol::Native::Parser.extension_loaded?
         Parsanol::Native::Parser.grammar_handle(root)
