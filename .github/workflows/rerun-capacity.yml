@@ -52,4 +52,4 @@ jobs:
             esac
           done
           echo "${count} capacity-cancelled job(s) — re-running"
-          gh run rerun "${RUN_ID}" --failed
+          gh run rerun "${RUN_ID}" --failed --repo "${REPO}"
