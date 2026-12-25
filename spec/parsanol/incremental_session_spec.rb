@@ -19,6 +19,35 @@ describe Parsanol::IncrementalSession do
 
   let(:doc) { (1..200).map { |i| "key#{i}=#{i * 3}\n" }.join }
 
+  # The session doors are the MRI extension's; the ffi-tier refusal is
+  # the one example that runs without it.
+  before do |example|
+    next if example.metadata[:ffi_tier]
+
+    skip "native extension not loaded" unless Parsanol::Native::Parser.extension_loaded?
+  end
+
+  # A Ruby whose platform gem carries no extension binary (Ruby 4.1
+  # today) runs the engine through the ffi cdylib tier: available? is
+  # true there, but the session doors are the MRI extension's — the
+  # constructor refuses with NativeUnavailable, never NoMethodError on
+  # _incremental_session.
+  it "refuses a session on the ffi tier", :ffi_tier do
+    result = Fiber.new do
+      state = Parsanol::Context.current.availability
+      state[:ext_loaded] = false
+      state[:available] = true
+      begin
+        described_class.new(parser_class.new.root)
+        :opened
+      rescue Parsanol::NativeUnavailable
+        :refused
+      end
+    end.resume
+
+    expect(result).to eq(:refused)
+  end
+
   it "parses the full document identically to a one-shot native parse" do
     session = described_class.new(parser_class.new.root)
     expect(session.parse(doc)).to eq(parser_class.new.parse(doc))

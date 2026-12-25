@@ -1,6 +1,10 @@
 # frozen_string_literal: true
 
 module Parsanol
+  # The incremental session doors exist only in the MRI extension (they
+  # have no ffi-tier counterpart): raised when it is not loaded.
+  class NativeUnavailable < LoadError; end
+
   # Incremental parsing over a persistent Rust-side session
   # (TODO.perf/4): the memo window that an edit provably did not
   # touch is retained across parses, so a keystroke re-parse costs
@@ -19,7 +23,10 @@ module Parsanol
     # @param root_atom [Object] a grammar root atom (the same object
     #   a Parsanol::Parser rule produces)
     def initialize(root_atom)
-      unless Native.available?
+      # `available?` is also true through the ffi cdylib tier (a Ruby
+      # with no extension binary, e.g. 4.1 today): the session doors are
+      # the MRI extension's, so refuse here instead of NoMethodError-ing.
+      unless Native::Parser.extension_loaded?
         raise NativeUnavailable, "parsanol native extension not loaded"
       end
 
