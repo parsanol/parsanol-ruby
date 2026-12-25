@@ -62,4 +62,27 @@ RSpec.describe "native expressibility" do
     expect($?.success?).to be(true), "subprocess failed:\n#{out}"
     expect(out).to include("ok")
   end
+
+  # A Ruby whose platform gem carries no extension binary (Ruby 4.1
+  # before a 4.1 build exists; JRuby/TruffleRuby): available? is true
+  # through the ffi cdylib tier, but the MRI grammar handles do not
+  # exist — the expressibility check must be the serializer, not
+  # grammar_handle (NoMethodError _register_grammar, fontist#642).
+  it "is expressible through the ffi tier without MRI handles" do
+    parser = Class.new(Parsanol::Parser) do
+      rule(:x) { str("a") }
+      root(:x)
+    end.new
+
+    # A fresh Fiber gets its own Context: set the ffi-tier availability
+    # there (extension not loaded, available through ffi).
+    result = Fiber.new do
+      state = Parsanol::Context.current.availability
+      state[:ext_loaded] = false
+      state[:available] = true
+      parser.native_expressible?
+    end.resume
+
+    expect(result).to be(true)
+  end
 end

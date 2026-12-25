@@ -35,7 +35,10 @@ module RactorPreprocessSpecProbe
   end
 end
 
-RSpec.describe "PARG preprocess operations in Ractors" do
+# Ruby's Windows Ractor support is experimental and the value path can
+# hang there (the same gate as every other Ractor spec); unix passes.
+RSpec.describe "PARG preprocess operations in Ractors",
+               if: !/mingw|mswin|windows/.match?(Gem::Platform.local.os) do
   def ractor_value(ractor)
     ractor.respond_to?(:value) ? ractor.value : ractor.take
   end

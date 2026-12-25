@@ -67,6 +67,13 @@ Or install it yourself as:
 gem install parsanol
 ----
 
+The platform gems carry extension binaries for Ruby 3.2 through 4.0. A
+newer Ruby (4.1 today, until a 4.1 binary ships) installs the same
+platform gem and runs the engine through the ffi cdylib tier (the `ffi`
+gem binds the vendored `libparsanol`) or, without it, the pure-Ruby
+engine. `Parsanol::Native::Parser.extension_loaded?` tells which tier is
+active; `Parsanol::IncrementalSession` needs the extension.
+
 == Examples
 
 The repository includes several example files demonstrating different use cases:

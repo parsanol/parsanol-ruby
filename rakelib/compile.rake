@@ -35,6 +35,13 @@ RbSys::ExtensionTask.new("parsanol_native", gemspec) do |ext|
               "target/#{triple}/release/parsanol.dll"].first
     raise "cdylib artifact not found for #{plat} (#{triple})" unless art
 
+    # rake-compiler derives required_ruby_version from the built Ruby set
+    # ("< 4.1.dev" when 4.0 is the newest binary), which refuses every
+    # newer Ruby outright: the platform gems blocked the Ruby 4.1 release
+    # build (fontist#642). Keep the gemspec's own floor instead — a Ruby
+    # past the built binaries runs the ffi cdylib tier (or the Ruby engine).
+    spec.required_ruby_version = gemspec.required_ruby_version
+
     # rake-compiler stages callback-added files FROM the project tree —
     # the source file must exist there when the staging task runs.
     cp art, "lib/parsanol/native/"
