@@ -5,7 +5,8 @@ description: >-
   rake-compiler-dock base the published rbsys/* images do not carry yet, and
   export RCD_IMAGE so oxidize-rb/actions/cross-gem runs inside it. The image
   is oxidize-rb/rb-sys's docker/ recipe at a pinned commit; only its FROM
-  line moves to the given base.
+  line moves to the given base, plus one layer that makes the osxcross
+  wrappers executable outside a shell and visible on PATH.
 inputs:
   platform:
     description: "ruby-platform as the build matrix names it (x86_64-linux-gnu, arm64-darwin, ...)"
@@ -16,6 +17,10 @@ inputs:
   recipe-rev:
     description: "oxidize-rb/rb-sys commit providing docker/Dockerfile.<platform> and docker/setup/"
     required: true
+  rust-toolchain:
+    description: "The Rust toolchain the image installs (the recipe's default is the floating `stable`)"
+    required: false
+    default: "stable"
 outputs:
   image:
     description: "The locally built image reference (also exported as RCD_IMAGE)"
@@ -30,6 +35,7 @@ runs:
         PLATFORM: ${{ inputs.platform }}
         BASE: ${{ inputs.base }}
         RECIPE_REV: ${{ inputs.recipe-rev }}
+        RUST_TOOLCHAIN: ${{ inputs.rust-toolchain }}
       run: |
         set -euo pipefail
 
@@ -44,11 +50,14 @@ runs:
         esac
 
         recipe_url="https://raw.githubusercontent.com/oxidize-rb/rb-sys/$RECIPE_REV/docker"
+        # Ten platform jobs fetch the recipe at once; raw.githubusercontent.com
+        # answers 503 to a burst, so retry.
+        fetch() { curl -fsSL --retry 6 --retry-all-errors --retry-delay 3 --connect-timeout 20 "$1" -o "$2"; }
         context="$RUNNER_TEMP/rb-sys-dock/$recipe"
         mkdir -p "$context/setup"
-        curl -fsSL "$recipe_url/Dockerfile.$recipe" -o "$context/Dockerfile.$recipe"
+        fetch "$recipe_url/Dockerfile.$recipe" "$context/Dockerfile.$recipe"
         for script in lib.sh osxcross-shebang.sh rustup.sh rubygems.sh cmake.sh rubybashrc.sh rb-sys-dock.sh delete-unused-files.sh; do
-          curl -fsSL "$recipe_url/setup/$script" -o "$context/setup/$script"
+          fetch "$recipe_url/setup/$script" "$context/setup/$script"
           chmod +x "$context/setup/$script"
         done
 
@@ -56,11 +65,34 @@ runs:
         sed -i "s|^FROM .*|FROM $base_image|" "$context/Dockerfile.$recipe"
         head -n 1 "$context/Dockerfile.$recipe"
         grep -q "^FROM $base_image\$" "$context/Dockerfile.$recipe"
+        # The recipe's floating `stable` becomes the toolchain the workflows
+        # pin: a new stable moves every platform's binary at once.
+        sed -i "s|RUSTUP_DEFAULT_TOOLCHAIN=\"stable\"|RUSTUP_DEFAULT_TOOLCHAIN=\"$RUST_TOOLCHAIN\"|" "$context/Dockerfile.$recipe"
+        grep -q "RUSTUP_DEFAULT_TOOLCHAIN=\"$RUST_TOOLCHAIN\"" "$context/Dockerfile.$recipe"
 
+        recipe_image="parsanol-dock/$recipe:$BASE-recipe"
         image="parsanol-dock/$recipe:$BASE"
-        docker build --platform linux/amd64 -t "$image" -f "$context/Dockerfile.$recipe" "$context"
+        docker build --platform linux/amd64 -t "$recipe_image" -f "$context/Dockerfile.$recipe" "$context"
+
         # The base must carry the 4.1 cross ruby the build set names below.
-        docker run --rm --platform linux/amd64 "$image" sh -c 'ls /usr/local/rake-compiler/ruby | grep "^4\.1"'
+        docker run --rm --platform linux/amd64 "$recipe_image" sh -c '
+          echo "RUBY_CC_VERSION=$RUBY_CC_VERSION"
+          ls /usr/local/rake-compiler/ruby
+          find /usr/local/rake-compiler/ruby -name rbconfig.rb | grep "4\.1"'
+
+        # rb-sys's build script compiles the stable-API fallback (the only
+        # Ruby 4.1 path until a Rust impl ships) with the first of CC /
+        # CC_<target> it can spawn, and falls back to the host cc when it
+        # cannot. In the darwin recipe the osxcross wrappers are one-line
+        # scripts with no shebang (rb-sys's osxcross-shebang.sh needs the
+        # missing `file` command and does nothing), so a non-shell exec gets
+        # ENOEXEC, and osxcross is not on the PATH the make -> cargo chain
+        # sees: the fallback came out an x86_64 archive whose _impl_*
+        # symbols stayed undefined in the arm64 bundle (dyld: "missing
+        # symbol called" on first use). Give the wrappers a shebang and put
+        # osxcross on the image PATH.
+        printf 'FROM %s\nENV PATH="/opt/osxcross/target/bin:$PATH"\nRUN for f in /opt/osxcross/target/bin/*; do if grep -Iq "" "$f" 2>/dev/null && ! head -n 1 "$f" | grep -q "^#!"; then sed -i "1i #!/bin/sh" "$f"; fi; done\n' "$recipe_image" \
+          | docker build --platform linux/amd64 -t "$image" -
 
         echo "image=$image" >> "$GITHUB_OUTPUT"
         echo "RCD_IMAGE=$image" >> "$GITHUB_ENV"
