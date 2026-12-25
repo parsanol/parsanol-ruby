@@ -63,6 +63,9 @@ permissions:
 # against a superseded ABI; rake-compiler-dock 1.13.0.rc2 carries the
 # preview2 cross rubies (ABI 8). Each build job builds the oxidize-rb/rb-sys
 # image recipe at the pinned commit on that base (actions/rb-sys-dock-image).
+# rake-compiler-dock v1.13.0 with the 4.1.0 final cross rubies is pending
+# upstream (rake-compiler/rake-compiler-dock#222, PR #226); switch this base
+# to the stable image and drop the rc2 recipe once it is released.
 # The Rust toolchain is pinned: 1.101.0 segfaults the x64-mingw-ucrt
 # extension (gem-build.yml has the A/B).
 env:
@@ -392,9 +395,10 @@ jobs:
         with:
           ref: ${{ needs.prepare-version.outputs.sha }}
 
-      # setup-ruby's "4.1" is 4.1.0-preview2 today and becomes 4.1.0 final
-      # once ruby-builder publishes it; both are ABI 8, so either builds a
-      # library every Ruby 4.1 loads (a released Ruby compiles no ABI gate).
+      # setup-ruby's "4.1" has resolved to 4.1.0 final since v1.350.0
+      # (2026-12-25; ruby-builder's ruby-4.1.0 has macOS and Ubuntu assets,
+      # Windows pending). ABI 8, the ABI preview2 declared too: a released
+      # Ruby compiles no ABI gate, so the library loads on every Ruby 4.1.
       - uses: oxidize-rb/actions/setup-ruby-and-rust@v1
         with:
           ruby-version: "4.1"
@@ -625,8 +629,8 @@ jobs:
 
   # Load the Ruby 4.1 native binary before it is published (ruby#701/#704):
   # the 1.8.20.5-.7 4.1 binaries were built against 4.1.0-preview1 and fail
-  # on 4.1.0-preview2 with "incompatible ABI version of binary", and no
-  # release job ever loaded them.
+  # on 4.1.0-preview2 and on 4.1.0 final (both ABI 8) with "incompatible ABI
+  # version of binary", and no release job ever loaded them.
   #
   # The 4.1 library is built by the ruby41 job, so its absence fails the
   # release: the platform gems admit Ruby 4.1, and without the library a 4.1
