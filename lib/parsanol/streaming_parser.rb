@@ -27,6 +27,17 @@ module Parsanol
     # @param grammar [Parsanol::Parser, Parsanol::Atoms::Base] Grammar to use
     # @param chunk_size [Integer] Size of chunks to read (default: 4096)
     def initialize(grammar, chunk_size: DEFAULT_CHUNK_SIZE)
+      # The engine's streaming doors are not exported to Ruby yet
+      # (parsanol-ruby#722): say so at construction instead of
+      # NoMethodError-ing on streaming_parser_new below.
+      unless Parsanol::Native.respond_to?(:streaming_parser_new)
+        raise NotImplementedError,
+              "StreamingParser needs the engine's streaming doors " \
+              "(Parsanol::Native.streaming_parser_new), which this build " \
+              "does not export (parsanol-ruby#722); parse the whole input, " \
+              "or use Parsanol::IncrementalSession for edits"
+      end
+
       @grammar = grammar
       @chunk_size = chunk_size
 

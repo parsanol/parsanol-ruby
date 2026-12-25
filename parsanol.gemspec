@@ -19,7 +19,7 @@ Gem::Specification.new do |spec|
 
   spec.metadata = {
     "bug_tracker_uri" => "https://github.com/parsanol/parsanol-ruby/issues",
-    "changelog_uri" => "https://github.com/parsanol/parsanol-ruby/blob/main/HISTORY.txt",
+    "changelog_uri" => "https://github.com/parsanol/parsanol-ruby/releases",
     "documentation_uri" => "https://parsanol.github.io/parsanol-ruby/",
     "homepage_uri" => "https://github.com/parsanol/parsanol-ruby",
     "source_code_uri" => "https://github.com/parsanol/parsanol-ruby",
