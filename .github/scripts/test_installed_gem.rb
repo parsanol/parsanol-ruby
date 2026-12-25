@@ -27,15 +27,59 @@ rescue LoadError => e
 end
 
 # Test 2: Verify native extension is available (if applicable)
+#
+# PARSANOL_REQUIRE_NATIVE=1: the leg asserts the MRI extension is the loaded
+# tier. Every platform gem ships an extension for the Rubies it builds, and a
+# Ruby whose extension is missing still installs the gem (the platform gems
+# keep the gemspec's uncapped floor, so Bundler never falls back to the
+# source gem) and silently runs the ffi cdylib tier. The Ruby 4.1 smoke legs
+# set it: a platform gem with no lib/parsanol/4.1/parsanol_native must fail
+# here instead of passing on the ffi tier (ruby#756).
+require_native = ENV['PARSANOL_REQUIRE_NATIVE'] == '1'
 puts 'Test 2: Checking native extension...'
 begin
   if defined?(Parsanol::Native) && Parsanol::Native.available?
-    puts '  PASS: Native extension is available'
+    if Parsanol::Native::Parser.extension_loaded?
+      puts '  PASS: Native extension is available'
+    elsif require_native
+      puts '  FAIL: the ffi cdylib tier is loaded instead of the MRI extension'
+      exit 1
+    else
+      puts '  INFO: the ffi cdylib tier is loaded (no MRI extension for this Ruby)'
+    end
+  elsif require_native
+    puts '  FAIL: neither native tier is available'
+    exit 1
   else
     puts '  INFO: Native extension not available (using pure Ruby)'
   end
 rescue StandardError => e
   puts "  WARN: Could not check native extension: #{e.message}"
+end
+
+# Test 2b: A dynamic atom needs the MRI extension — the ffi tier cannot
+# register callbacks and raises UnsupportedGrammar (ruby#701). This is the
+# failure plurimath hit on Ruby 4.1 with a platform gem that carried no 4.1
+# library (ruby#756): the parse ran on the ffi tier.
+puts 'Test 2b: Parsing with a dynamic atom...'
+begin
+  if defined?(Parsanol::Native) && Parsanol::Native.available? &&
+      Parsanol::Native::Parser.extension_loaded?
+    grammar = Parsanol.str('K:') >> Parsanol.dynamic { |_ctx| 'lit' }
+    result = Parsanol::Native.parse(grammar, 'K:lit')
+    raise "the dynamic parse returned #{result.inspect}" unless result.to_s == 'K:lit'
+
+    puts '  PASS: a dynamic atom parses through the native tier'
+  elsif require_native
+    puts '  FAIL: dynamic atoms need the MRI extension'
+    exit 1
+  else
+    puts '  INFO: dynamic atoms need the MRI extension (ffi tier cannot register callbacks)'
+  end
+rescue StandardError => e
+  puts "  FAIL: Dynamic atom error: #{e.message}"
+  puts e.backtrace.first(5).join("\n")
+  exit 1
 end
 
 # Test 3: Test native and Ruby mode parity

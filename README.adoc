@@ -67,12 +67,17 @@ Or install it yourself as:
 gem install parsanol
 ----
 
-The platform gems carry extension binaries for Ruby 3.2 through 4.0. A
-newer Ruby (4.1 today, until a 4.1 binary ships) installs the same
-platform gem and runs the engine through the ffi cdylib tier (the `ffi`
-gem binds the vendored `libparsanol`) or, without it, the pure-Ruby
-engine. `Parsanol::Native::Parser.extension_loaded?` tells which tier is
-active; `Parsanol::IncrementalSession` needs the extension.
+The platform gems carry extension binaries for Ruby 3.2 through 4.1 on
+x86_64-linux-gnu, aarch64-linux-gnu, arm64-darwin and x86_64-darwin (the
+Ruby 4.1 library is compiled natively for those four platforms; the
+Windows, arm-linux and musl platform gems stop at 4.0). A Ruby a platform
+gem carries no binary for (Ruby 4.1 on those remaining platforms;
+JRuby/TruffleRuby always) installs the same platform gem and runs the
+engine through the ffi cdylib tier (the `ffi` gem binds the vendored
+`libparsanol`) or, without it, the pure-Ruby engine.
+`Parsanol::Native::Parser.extension_loaded?` tells which tier is active;
+`Parsanol::IncrementalSession`, dynamic atoms and packed PARG artifacts
+need the extension.
 
 == Examples
 
