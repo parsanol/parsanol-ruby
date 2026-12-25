@@ -351,12 +351,20 @@ jobs:
         include:
           - platform: x86_64-linux-gnu
             runner: ubuntu-22.04
+            cargo-cache: "true"
+          # No cargo cache on the arm Linux runner: setup-ruby-and-rust
+          # installs cargo-binstall, which has no aarch64-unknown-linux
+          # entry and fails the job before the build starts. The rake.yml
+          # arm legs disable it for the same reason.
           - platform: aarch64-linux-gnu
             runner: ubuntu-22.04-arm
+            cargo-cache: "false"
           - platform: arm64-darwin
             runner: macos-15
+            cargo-cache: "true"
           - platform: x86_64-darwin
             runner: macos-15-intel
+            cargo-cache: "true"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -369,7 +377,7 @@ jobs:
         with:
           ruby-version: "4.1"
           bundler-cache: true
-          cargo-cache: true
+          cargo-cache: ${{ matrix.cargo-cache }}
           cache-version: v2 # rs#305: stale ext caches masked real failures
 
       - name: Compile the Ruby 4.1 native extension
