@@ -93,13 +93,22 @@ module Parsanol
     #
     # @return [String] Formatted error message
     def to_s
-      line_num, col_num = @source.line_and_column(@position)
+      # A source-less cause carries no position to report: the shared
+      # trivia stand-in (TriviaCause) is built without one, and a parse
+      # whose outermost failure is that stand-in must still raise
+      # ParseFailed rather than NoMethodError.
+      if @source
+        line_num, col_num = @source.line_and_column(@position)
+        location = " at line #{line_num} char #{col_num}"
+      else
+        location = ""
+      end
 
       formatted_msg = @message.map do |msg|
         msg.is_a?(Parsanol::Slice) ? msg.content.inspect : msg.to_s
       end.join
 
-      "#{formatted_msg} at line #{line_num} char #{col_num}#{@parsing_label}."
+      "#{formatted_msg}#{location}#{@parsing_label}."
     end
 
     # Generates a tree-style visualization of error causes
