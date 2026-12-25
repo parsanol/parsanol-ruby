@@ -180,9 +180,9 @@ jobs:
       - name: Add the Ruby 4.1 library to the platform gem
         run: |
           set -euo pipefail
-          gem_file="$(find pkg-cross -maxdepth 1 -name '*.gem' | head -n 1)"
+          gem_file="$(find pkg-cross -maxdepth 1 -name '*.gem' -print -quit)"
           test -n "$gem_file"
-          native="$(find lib/parsanol -maxdepth 1 -name 'parsanol_native.*' | head -n 1)"
+          native="$(find lib/parsanol -maxdepth 1 -name 'parsanol_native.*' -print -quit)"
           test -n "$native"
           rel="lib/parsanol/4.1/$(basename "$native")"
           ruby .github/scripts/inject_native.rb "$gem_file" "$native" "$rel" pkg/
