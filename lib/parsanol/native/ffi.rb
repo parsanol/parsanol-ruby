@@ -70,7 +70,7 @@ module Parsanol
             )
           end
 
-          message = st[:binding].c_last_error.to_s
+          message = failure_message(st)
           if atom
             return ::Parsanol::Native.raise_native_parse_error(
               RuntimeError.new(message), atom, input
@@ -81,6 +81,20 @@ module Parsanol
         end
 
         private
+
+        # The deepest-failure wire when the cdylib carries it (ruby#752):
+        # the same "Failed to match: expected ...\n@@parsanol_pos:N
+        # \n@@parsanol_diag:{...}" message the Ruby extension raises, which
+        # raise_native_parse_error turns into the deepest cause. A cdylib
+        # built before the symbol falls back to the plain last error.
+        def failure_message(state)
+          binding = state[:binding]
+          if binding.respond_to?(:c_last_failure)
+            detailed = binding.c_last_failure.to_s
+            return detailed unless detailed.empty?
+          end
+          binding.c_last_error.to_s
+        end
 
         # FIFO cap with recency refresh, mirroring Parser::CACHE_LIMIT.
         # Without it, every grammar ever parsed kept its Rust-side
@@ -136,6 +150,16 @@ module Parsanol
                             %i[uint64 buffer_in size_t pointer size_t], :long_long
             attach_function :c_last_error, :parsanol_c_last_error,
                             [], :string
+            # Optional (ruby#752): the native-format failure message with
+            # position and structured diagnostics. Absent from cdylibs
+            # built before the symbol; failure_message falls back to
+            # c_last_error then.
+            begin
+              attach_function :c_last_failure, :parsanol_c_last_failure,
+                              [], :string
+            rescue FFI::NotFoundError
+              nil
+            end
             attach_function :c_release, :parsanol_c_release,
                             %i[uint64], :void
           end

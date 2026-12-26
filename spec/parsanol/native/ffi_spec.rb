@@ -39,5 +39,26 @@ RSpec.describe Parsanol::Native::Ffi, :native do
       expect(described_class.parse(atom, "hey"))
         .to eq(Parsanol::Native.parse(atom, "hey"))
     end
+
+    # ruby#752: the ffi tier reported the outermost sequence ("Failed to
+    # match sequence (...)...") instead of the deepest expected set the
+    # magnus tier reports. The cdylib now carries the same wire.
+    it "reports the deepest expected set on the ffi tier", if: described_class.available? do
+      atom = Parsanol.str("a") >> (Parsanol.str("b") | Parsanol.str("c"))
+      message = begin
+        described_class.parse(atom, "ax")
+        nil
+      rescue Parsanol::ParseFailed => e
+        e.message
+      end
+      expect(message).not_to be_nil
+
+      if described_class.state[:binding].respond_to?(:c_last_failure)
+        expect(message).to include("expected one of ['b', 'c']")
+        expect(message).to include("line 1 char 2")
+      else
+        expect(message).to include("Failed to match")
+      end
+    end
   end
 end
