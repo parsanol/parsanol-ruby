@@ -60,18 +60,17 @@ permissions:
 # The cross-build image (ruby#736), the same in gem-build.yml: the published
 # rbsys/*:docker-rake-compiler-dock-1.13 images carry the 4.1.0-preview1
 # cross rubies (ABI 5), which Ruby 4.1.0 final (ABI 8) would load silently
-# against a superseded ABI; rake-compiler-dock 1.13.0.rc2 carries the
-# preview2 cross rubies (ABI 8). Each build job builds the oxidize-rb/rb-sys
-# image recipe at the pinned commit on that base (actions/rb-sys-dock-image).
-# rake-compiler-dock v1.13.0 with the 4.1.0 final cross rubies is pending
-# upstream (rake-compiler/rake-compiler-dock#222, PR #226); switch this base
-# to the stable image and drop the rc2 recipe once it is released (the
-# checklist is ruby#761: the osxcross layer, the 1.100.1 toolchain pin and
-# the ruby41 job retirement are part of the move).
+# against a superseded ABI; rake-compiler-dock 1.13.0 (stable, 2026-12-26)
+# carries the 4.1.0 final cross rubies (rake-compiler-dock#226) and
+# shebang-correct osxcross wrappers (its #223). Each build job builds the
+# oxidize-rb/rb-sys image recipe at the pinned commit on that base
+# (actions/rb-sys-dock-image; the recipe's own FROM still names rc1 — only
+# that line is rewritten). Retiring the ruby41 job in favour of the
+# cross-built library is ruby#761's one open item (owner's call).
 # The Rust toolchain is pinned: 1.101.0 segfaults the x64-mingw-ucrt
 # extension (gem-build.yml has the A/B).
 env:
-  RB_SYS_DOCK_BASE: "1.13.0.rc2"
+  RB_SYS_DOCK_BASE: "1.13.0"
   RB_SYS_DOCK_RECIPE_REV: "89f7dd964034567155c3dbf9a296402058659a1e"
   RB_SYS_DOCK_RUST_TOOLCHAIN: "1.100.1"
 
@@ -384,7 +383,7 @@ jobs:
 
   # The natively compiled Ruby 4.1 library for the published platform gems
   # (ruby#756). The cross-gem build above now cross-builds a 4.1 library for
-  # every Linux and macOS platform on the rake-compiler-dock 1.13.0.rc2 base
+  # every Linux and macOS platform on the rake-compiler-dock 1.13.0 base
   # (ruby#736; Windows keeps the ffi tier on 4.1); this job keeps the library
   # compiled natively on the four runners ruby/setup-ruby builds 4.1 for and
   # splices it into the platform gem over the cross-built one; gem-build.yml's

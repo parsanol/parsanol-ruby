@@ -15,16 +15,16 @@ concurrency:
 # rbsys/*:docker-rake-compiler-dock-1.13 images date from 2026-12-07 and carry
 # the 4.1.0-preview1 cross rubies (ABI 5), which Ruby 4.1.0 final (ABI 8, the
 # ABI preview2 declares too) would load silently against a superseded ABI;
-# rake-compiler-dock 1.13.0.rc2 carries the preview2 cross rubies, and every
-# 1.13.0.rc2-mri-<platform> base exists on ghcr.io. Each build job builds
+# rake-compiler-dock 1.13.0 (stable, 2026-12-26) carries the 4.1.0 final
+# cross rubies (#226) and shebang-correct osxcross wrappers (#223), and every
+# 1.13.0-mri-<platform> base exists on ghcr.io. Each build job builds
 # oxidize-rb/rb-sys's image recipe at the pinned commit on that base
 # (actions/rb-sys-dock-image).
 #
-# rake-compiler-dock v1.13.0 with the 4.1.0 final cross rubies is pending
-# upstream (rake-compiler/rake-compiler-dock#222, PR #226); switch this base
-# to the stable image and drop the rc2 recipe once it is released (the
-# checklist is ruby#761: the osxcross layer, the 1.100.1 toolchain pin and
-# the ruby41 job retirement are part of the move).
+# The recipe's own FROM still names rc1: the image action rewrites only that
+# line, so the recipe stays at its pinned rev (ruby#761). Retiring the
+# ruby41 job in favour of the cross-built library is that checklist's one
+# open item (owner's call).
 # The recipe installs the floating `stable` toolchain; pin the compiler the
 # shipped binaries are built with instead (ruby#337: bump deliberately, not
 # passively). Rust 1.101.0 (2026-12-22) segfaults this extension on
@@ -32,7 +32,7 @@ concurrency:
 # source built with 1.100.1 passes (diag run 51826452586) — and a new stable
 # otherwise moves every platform's binary at once.
 env:
-  RB_SYS_DOCK_BASE: "1.13.0.rc2"
+  RB_SYS_DOCK_BASE: "1.13.0"
   RB_SYS_DOCK_RECIPE_REV: "89f7dd964034567155c3dbf9a296402058659a1e"
   RB_SYS_DOCK_RUST_TOOLCHAIN: "1.100.1"
 
@@ -106,7 +106,7 @@ jobs:
 
       # The cross ruby set: 4.1.0 on every platform except mingw-ucrt.
       # Ruby 4.1 makes rb_len_t 64-bit on 64-bit Windows (NEWS Feature
-      # #22400), so the rc2 dock builds the mingw cross rubies with
+      # #22400), so the dock builds the mingw cross rubies with
       # SIZEOF_RB_LEN_T=8; magnus (0.9.4 and main) passes c_long (32-bit
       # there) for every length argument and does not compile against that
       # ABI. The Windows platform gems keep the 3.2-4.0 binaries and Ruby 4.1
@@ -157,7 +157,7 @@ jobs:
 
   # The Ruby 4.1 library, the natively compiled one (ruby#756). The cross-gem
   # step above now cross-builds a 4.1 library for every Linux and macOS
-  # platform on the rake-compiler-dock 1.13.0.rc2 base (ruby#736); this job
+  # platform on the rake-compiler-dock 1.13.0 base (ruby#736); this job
   # keeps the library the runners ruby/setup-ruby build 4.1 for — no Windows
   # 4.1 build exists, so those platforms keep the ffi tier on 4.1 — compiled
   # natively and spliced into the platform gem over the cross-built one, at
