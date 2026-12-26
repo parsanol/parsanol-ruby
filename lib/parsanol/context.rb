@@ -70,15 +70,31 @@ module Parsanol
     def handle_registry
       @handle_registry ||= begin
         handles = {}
-        HandleRelease.attach(self, handles)
+        HandleRelease.attach(self, handles, borrowed_handles)
         handles
       end
+    end
+
+    # Handles this Ractor holds on loan from the main Ractor's published
+    # snapshot (ruby#764): key => handle. They live in the main Ractor's
+    # table and are released by it alone — a worker's trim, clear,
+    # release_handles! or finalizer must only drop its own entries.
+    def borrowed_handles
+      @borrowed_handles ||= {}
+    end
+
+    # Structure-hash keys whose borrowed published handle turned out dead
+    # Rust-side (ruby#764). A worker cannot republish the snapshot, so the
+    # key is remembered here and grammar_handle registers a private handle
+    # instead of borrowing the dead one again.
+    def dead_shared_keys
+      @dead_shared_keys ||= {}
     end
 
     # Builds and attaches the handle-table release finalizer. Built in
     # THIS module's binding, never in the Context's own method body: a
     # finalizer that closes over the object it is attached to pins that
-    # object forever, so it would never run. The proc holds the table
+    # object forever, so it would never run. The proc holds the tables
     # alone (which is all it needs) plus this permanent module.
     #
     # Fires when the Context is collected while its Ractor still lives
@@ -88,10 +104,13 @@ module Parsanol
     # why the Ractor-death paths are the published snapshot and
     # `release_handles!`.
     module HandleRelease
-      def self.attach(context, handles)
+      def self.attach(context, handles, borrowed)
         ObjectSpace.define_finalizer(context, proc do
           handles.each_value do |handle|
-            ::Parsanol::Native._release_grammar(handle) if handle.is_a?(Integer)
+            next unless handle.is_a?(Integer)
+            next if borrowed.value?(handle)
+
+            ::Parsanol::Native._release_grammar(handle)
           rescue StandardError
             nil # a finalizer must never raise
           end

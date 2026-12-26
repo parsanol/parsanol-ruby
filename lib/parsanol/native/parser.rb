@@ -77,6 +77,20 @@ module Parsanol
           Parsanol::Context.ractor_local.handle_registry
         end
 
+        # Handles on loan from {#published_handles} (ruby#764): key =>
+        # handle. Released only by the main Ractor; every release path here
+        # and the Context's finalizer skip them.
+        def borrowed_handles
+          Parsanol::Context.ractor_local.borrowed_handles
+        end
+
+        # Keys whose borrowed published handle was found dead Rust-side
+        # (ruby#764): grammar_handle skips the shared lookup for them and
+        # registers a private handle instead.
+        def dead_shared_keys
+          Parsanol::Context.ractor_local.dead_shared_keys
+        end
+
         def published_handles
           @published_handles || EMPTY_PUBLISHED_HANDLES
         end
@@ -208,9 +222,14 @@ module Parsanol
           # A grammar the main Ractor already registered: reuse its
           # handle (valid in this Ractor — the Rust map is process-wide)
           # instead of registering a private copy the Ractor's death
-          # would strand (ruby#724).
-          if !legacy && (shared = published_handles[cache_key])
+          # would strand (ruby#724). The handle is on loan: recorded in
+          # borrowed_handles so no release path here frees the main
+          # Ractor's entry (ruby#764), and skipped for good when a
+          # borrowed handle turns out dead Rust-side (dead_shared_keys).
+          shared = (published_handles[cache_key] unless legacy || dead_shared_keys.key?(cache_key))
+          if shared
             handle_cache[cache_key] = shared
+            borrowed_handles[cache_key] = shared
             apply_diagnostics_policy(shared, diagnostics_policy)
             return shared
           end
@@ -219,6 +238,8 @@ module Parsanol
           handle = Native._register_grammar(json)
           apply_diagnostics_policy(handle, diagnostics_policy)
           handle_cache[cache_key] = handle
+          borrowed_handles.delete(cache_key)
+          dead_shared_keys.delete(cache_key)
           trim_caches
           publish_handles!
           handle
@@ -297,15 +318,33 @@ module Parsanol
         end
 
         def invalidate_handle(handle)
+          handle_cache.each do |key, cached|
+            next unless cached == handle
+
+            borrowed_handles.delete(key)
+            # A borrowed handle that died Rust-side: remember the key so
+            # grammar_handle registers a private handle instead of
+            # borrowing the same dead published handle again — a worker
+            # cannot republish the snapshot (ruby#764).
+            dead_shared_keys[key] = true if published_handles[key] == handle
+          end
           handle_cache.reject! { |_key, cached| cached == handle }
           publish_handles!
         end
 
         def clear_cache
-          handle_cache.each_value { |handle| Native._release_grammar(handle) if handle }
+          borrowed = borrowed_handles
+          handle_cache.each_value do |handle|
+            next unless handle
+            next if borrowed.value?(handle)
+
+            Native._release_grammar(handle)
+          end
           grammar_hash_cache.clear
           grammar_cache.clear
           handle_cache.clear
+          borrowed_handles.clear
+          dead_shared_keys.clear
           publish_handles!
         end
 
@@ -316,14 +355,20 @@ module Parsanol
         # Ractor's objects, and its Context is gone with it (ruby#724),
         # so nothing else can reach these handles.
         #
-        # A grammar known to the main Ractor is not affected: its handle
-        # belongs to main's table and stays published for this Ractor to
-        # pick up again on the next parse.
+        # A grammar borrowed from the main Ractor's published snapshot is
+        # not affected: its handle belongs to main's table, stays published
+        # for this Ractor to pick up again on the next parse, and is left
+        # alone here (ruby#764).
         def release_handles!
+          borrowed = borrowed_handles
           handle_cache.each_value do |handle|
-            Native._release_grammar(handle) if handle.is_a?(Integer)
+            next unless handle.is_a?(Integer)
+            next if borrowed.value?(handle)
+
+            Native._release_grammar(handle)
           end
           handle_cache.clear
+          borrowed_handles.clear
           publish_handles!
           nil
         end
@@ -387,13 +432,16 @@ module Parsanol
         # FIFO eviction past the cap; evicted handles are released
         # Rust-side so HandleEntries (Grammar + program) do not
         # accumulate. Re-registration on a later miss is cheap: the
-        # Rust artifact cache reloads the compiled program.
+        # Rust artifact cache reloads the compiled program. A borrowed
+        # handle is only dropped, never released — it is the main
+        # Ractor's (ruby#764).
         def trim_caches
           while handle_cache.size > CACHE_LIMIT
             key, handle = handle_cache.first
             handle_cache.delete(key)
+            owned = borrowed_handles.delete(key).nil?
             grammar_cache.delete(key)
-            Native._release_grammar(handle) if handle
+            Native._release_grammar(handle) if handle && owned
           end
           grammar_cache.shift while grammar_cache.size > CACHE_LIMIT
         end
