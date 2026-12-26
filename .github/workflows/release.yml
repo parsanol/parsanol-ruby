@@ -65,8 +65,9 @@ permissions:
 # shebang-correct osxcross wrappers (its #223). Each build job builds the
 # oxidize-rb/rb-sys image recipe at the pinned commit on that base
 # (actions/rb-sys-dock-image; the recipe's own FROM still names rc1 — only
-# that line is rewritten). Retiring the ruby41 job in favour of the
-# cross-built library is ruby#761's one open item (owner's call).
+# that line is rewritten). The ruby41 native-splice job is retired: the
+# cross-built 4.1 library (1.13.0's 4.1.0 final source) is the one every
+# platform ships (ruby#761).
 # The Rust toolchain is pinned: 1.101.0 segfaults the x64-mingw-ucrt
 # extension (gem-build.yml has the A/B).
 env:
@@ -394,89 +395,6 @@ jobs:
           path: pkg/*-${{ matrix.ruby-platform }}.gem
           if-no-files-found: error
 
-  # The natively compiled Ruby 4.1 library for the published platform gems
-  # (ruby#756). The cross-gem build above now cross-builds a 4.1 library for
-  # every Linux and macOS platform on the rake-compiler-dock 1.13.0 base
-  # (ruby#736; Windows keeps the ffi tier on 4.1); this job keeps the library
-  # compiled natively on the four runners ruby/setup-ruby builds 4.1 for and
-  # splices it into the platform gem over the cross-built one; gem-build.yml's
-  # ruby41 job is the same build on the branch train, so the two cannot diverge.
-  ruby41:
-    name: Build the Ruby 4.1 library (${{ matrix.platform }})
-    needs: [prepare-version, build]
-    if: needs.prepare-version.outputs.release == 'true'
-    runs-on: ${{ matrix.runner }}
-    # Only `bundle exec rake compile` and plain-ruby scripts run here, so the
-    # :bridge group (lutaml, nokogiri) stays out of this Ruby 4.1 bundle —
-    # lutaml has no 4.1 platform gem yet and would otherwise build from
-    # source on these runners (the cross-build jobs exclude it the same way).
-    env:
-      BUNDLE_WITHOUT: bridge
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: x86_64-linux-gnu
-            runner: ubuntu-22.04
-            cargo-cache: "true"
-          # No cargo cache on the arm Linux runner: setup-ruby-and-rust
-          # installs cargo-binstall, which has no aarch64-unknown-linux
-          # entry and fails the job before the build starts. The rake.yml
-          # arm legs disable it for the same reason.
-          - platform: aarch64-linux-gnu
-            runner: ubuntu-22.04-arm
-            cargo-cache: "false"
-          - platform: arm64-darwin
-            runner: macos-15
-            cargo-cache: "true"
-          - platform: x86_64-darwin
-            runner: macos-15-intel
-            cargo-cache: "true"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare-version.outputs.sha }}
-
-      # setup-ruby's "4.1" has resolved to 4.1.0 final since v1.350.0
-      # (2026-12-25; ruby-builder's ruby-4.1.0 has macOS and Ubuntu assets,
-      # Windows pending). ABI 8, the ABI preview2 declared too: a released
-      # Ruby compiles no ABI gate, so the library loads on every Ruby 4.1.
-      - uses: oxidize-rb/actions/setup-ruby-and-rust@v1
-        with:
-          ruby-version: "4.1"
-          bundler-cache: true
-          cargo-cache: ${{ matrix.cargo-cache }}
-          cache-version: v2 # rs#305: stale ext caches masked real failures
-
-      - name: Compile the Ruby 4.1 native extension
-        run: bundle exec rake compile
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: cross-gem-${{ matrix.platform }}
-          path: pkg-cross/
-
-      - name: Add the Ruby 4.1 library to the platform gem
-        run: |
-          set -euo pipefail
-          gem_file="$(find pkg-cross -maxdepth 1 -name '*.gem' -print -quit)"
-          test -n "$gem_file"
-          native="$(find lib/parsanol -maxdepth 1 -name 'parsanol_native.*' -print -quit)"
-          test -n "$native"
-          rel="lib/parsanol/4.1/$(basename "$native")"
-          ruby .github/scripts/inject_native.rb "$gem_file" "$native" "$rel" pkg/
-
-      # The 4.1 library is required here, not optional: a platform gem that
-      # reaches the release without it is exactly the ruby#756 failure.
-      - name: Assert both engine tiers and the Ruby 4.1 library ride the gem
-        run: ruby .github/scripts/assert_bundled_engine.rb --with-ruby41 pkg/*.gem
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ruby41-gem-${{ matrix.platform }}
-          path: pkg/*.gem
-          if-no-files-found: error
-
   # Ruby >= 3.2 (our floor) never shipped a legacy-MinGW build: the
   # newest x64-mingw32 Ruby is 3.0, which cannot run parsanol at all.
   # A native x64-mingw32 gem is therefore unbuildable; we publish a
@@ -509,14 +427,14 @@ jobs:
           if-no-files-found: error
 
   # Smoke test Linux x86_64 gem. Both legs install the gem that publishes —
-  # the ruby41 job's, the cross-gem artifact plus the Ruby 4.1 library — so
-  # the rebuilt package is proven to install on Ruby 3.4 too.
+  # the cross-gem artifact, which carries the cross-built Ruby 4.1 library —
+  # so the rebuilt package is proven to install on Ruby 3.4 too.
   # PARSANOL_REQUIRE_NATIVE makes test_installed_gem.rb fail unless the MRI
   # extension is the loaded tier: the ffi tier a Ruby 4.1 install fell back
   # to is the ruby#756 failure.
   smoke-linux:
     name: Smoke test Linux x86_64
-    needs: [build, ruby41]
+    needs: build
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -531,7 +449,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: ruby41-gem-x86_64-linux-gnu
+          name: cross-gem-x86_64-linux-gnu
           path: pkg/
 
       - name: Install and test gem
@@ -544,7 +462,7 @@ jobs:
   # Smoke test Linux ARM64 gem (4.1 leg: see smoke-linux)
   smoke-linux-arm:
     name: Smoke test Linux ARM64
-    needs: [build, ruby41]
+    needs: build
     runs-on: ubuntu-22.04-arm
     strategy:
       fail-fast: false
@@ -559,7 +477,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: ruby41-gem-aarch64-linux-gnu
+          name: cross-gem-aarch64-linux-gnu
           path: pkg/
 
       - name: Install and test gem
@@ -572,7 +490,7 @@ jobs:
   # Smoke test macOS Apple Silicon gem (4.1 leg: see smoke-linux)
   smoke-macos-arm:
     name: Smoke test macOS ARM64
-    needs: [build, ruby41]
+    needs: build
     runs-on: macos-15
     strategy:
       fail-fast: false
@@ -587,7 +505,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: ruby41-gem-arm64-darwin
+          name: cross-gem-arm64-darwin
           path: pkg/
 
       - name: Install and test gem
@@ -600,7 +518,7 @@ jobs:
   # Smoke test macOS Intel gem (4.1 leg: see smoke-linux)
   smoke-macos-intel:
     name: Smoke test macOS x86_64
-    needs: [build, ruby41]
+    needs: build
     runs-on: macos-15-intel
     strategy:
       fail-fast: false
@@ -615,7 +533,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: ruby41-gem-x86_64-darwin
+          name: cross-gem-x86_64-darwin
           path: pkg/
 
       - name: Install and test gem
@@ -674,14 +592,15 @@ jobs:
   # on 4.1.0-preview2 and on 4.1.0 final (both ABI 8) with "incompatible ABI
   # version of binary", and no release job ever loaded them.
   #
-  # The 4.1 library is built by the ruby41 job, so its absence fails the
-  # release: the platform gems admit Ruby 4.1, and without the library a 4.1
+  # The 4.1 library is cross-built into every Linux and macOS platform gem
+  # (assert_bundled_engine.rb guards it), so its absence fails the release:
+  # the platform gems admit Ruby 4.1, and without the library a 4.1
   # install silently runs the ffi tier (ruby#756). The direct require also
   # loads the binary by path, which is what an ABI mismatch answers with
   # "incompatible ABI version of binary".
   smoke-ruby-41:
     name: Smoke test Ruby 4.1 ABI
-    needs: [build, ruby41]
+    needs: build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -692,7 +611,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: ruby41-gem-x86_64-linux-gnu
+          name: cross-gem-x86_64-linux-gnu
           path: pkg/
 
       - name: The Ruby 4.1 library rides the gem and loads
@@ -715,7 +634,7 @@ jobs:
 
   release:
     name: Release
-    needs: [prepare-version, build, ruby41, stub-x64-mingw32, smoke-linux, smoke-linux-arm, smoke-macos-arm, smoke-macos-intel, smoke-windows, smoke-windows-arm, smoke-ruby-41]
+    needs: [prepare-version, build, stub-x64-mingw32, smoke-linux, smoke-linux-arm, smoke-macos-arm, smoke-macos-intel, smoke-windows, smoke-windows-arm, smoke-ruby-41]
     if: needs.prepare-version.outputs.release == 'true'
     runs-on: ubuntu-22.04
     steps:
@@ -737,21 +656,6 @@ jobs:
           merge-multiple: true
           path: pkg/
 
-      # The four Ruby 4.1-capable platforms publish as the gems the ruby41 job
-      # spliced the 4.1 library into (ruby#756); the cross-gem originals stay
-      # unpublished. Same name, same version, so the copy replaces them.
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: ruby41-gem-*
-          merge-multiple: true
-          path: pkg-ruby41/
-
-      - name: Use the platform gems that carry the Ruby 4.1 library
-        run: |
-          set -euo pipefail
-          ls -l pkg-ruby41/
-          cp pkg-ruby41/*.gem pkg/
-
       - name: Package source gem
         run: bundle exec rake gem:native:any
 
@@ -759,9 +663,9 @@ jobs:
         run: ls -la pkg/
 
       # The pushed set, guarded as a whole: every platform gem carries both
-      # engine tiers, and the four Ruby 4.1 platforms the 4.1 library.
+      # engine tiers, and every Linux and macOS gem the Ruby 4.1 library.
       - name: Assert every published platform gem carries its engines
-        run: ruby .github/scripts/assert_bundled_engine.rb --with-ruby41 pkg/*.gem
+        run: ruby .github/scripts/assert_bundled_engine.rb pkg/*.gem
 
       - name: Configure RubyGems credentials for Trusted Publishing
         uses: rubygems/configure-rubygems-credentials@main

@@ -68,11 +68,9 @@ gem install parsanol
 ----
 
 The platform gems carry extension binaries for Ruby 3.2 through 4.1 on
-every Linux and macOS platform (the four x86_64-linux-gnu,
-aarch64-linux-gnu, arm64-darwin and x86_64-darwin gems carry a natively
-compiled Ruby 4.1 library over the cross-built one); the Windows platform
-gems stop at 4.0, because magnus does not compile against Ruby 4.1's
-64-bit `rb_len_t` there. A Ruby a platform gem carries no binary for
+every Linux and macOS platform; the Windows platform gems stop at 4.0,
+because magnus does not compile against Ruby 4.1's 64-bit `rb_len_t`
+there. A Ruby a platform gem carries no binary for
 (Ruby 4.1 on Windows; JRuby/TruffleRuby always) installs the same platform
 gem and runs the engine through the ffi cdylib tier (the `ffi` gem binds
 the vendored `libparsanol`) or, without it, the pure-Ruby engine.
