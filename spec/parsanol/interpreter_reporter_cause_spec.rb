@@ -125,6 +125,17 @@ RSpec.describe "interpreter error reporting" do
         .to raise_error(Parsanol::ParseFailed, /DOC/)
     end
 
+    it "builds the deepest cause from the engine's marker wire" do
+      # The wire both the magnus tier and the C ABI (parsanol_c_last_failure,
+      # ruby#752) hand over: expected set + position marker. The cause is
+      # built straight from it, with no interpreter pass.
+      root = parser_class.new.root
+      marker = "Failed to match: expected one of ['x', 'y']\n@@parsanol_pos:2"
+      error = RuntimeError.new(marker)
+      expect { Parsanol::Native.raise_native_parse_error(error, root, "a b !!!") }
+        .to raise_error(Parsanol::ParseFailed, /expected one of \['x', 'y'\]/)
+    end
+
     it "leaves the shared trivia stand-in unannotated" do
       begin
         parser_class.new.parse("!!!", mode: :ruby)
