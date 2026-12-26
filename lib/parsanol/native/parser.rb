@@ -147,15 +147,18 @@ module Parsanol
           ruby_version = RUBY_VERSION.split(".").take(2).join(".")
           begin
             require "parsanol/#{ruby_version}/parsanol_native"
-          rescue LoadError
+          rescue LoadError => e
             begin
               require "parsanol/parsanol_native"
-            rescue LoadError
+            rescue LoadError => fallback_error
+              record_extension_load_error(e, fallback_error)
               return false
             end
           end
           Parsanol::Native.is_available
-        rescue LoadError
+        rescue LoadError => e
+          availability_state[:ext_load_error] =
+            "#{e.class}: #{e.message}"
           false
         rescue StandardError => e
           raise unless defined?(Ractor::IsolationError) &&
@@ -182,6 +185,12 @@ module Parsanol
         # @param input [String] Input string to parse
         # @return [Array<Array<Integer>, Array<String>>]
         def parse_events(grammar, input)
+          unless Native.respond_to?(:_parse_handle_events)
+            raise NotImplementedError,
+                  "event-stream parsing requires the MRI extension " \
+                  "(the ffi tier parses to a decoded tree only)"
+          end
+
           handle = grammar_handle(grammar)
           blob, strings = Native._parse_handle_events(handle, input)
           [blob.unpack("q*"), strings]
@@ -402,6 +411,14 @@ module Parsanol
         end
 
         private
+
+        # Keep the swallowed LoadError observable (ruby#775): the
+        # reason rides this Context's availability state alongside the
+        # probe verdicts (Native.native_load_error reads it too).
+        def record_extension_load_error(versioned_error, fallback_error)
+          availability_state[:ext_load_error] =
+            Parsanol::Native.native_load_error_message(versioned_error, fallback_error)
+        end
 
         def grammar_cache_key(root_atom)
           root_atom = root_atom.root if root_atom.is_a?(::Parsanol::Parser)

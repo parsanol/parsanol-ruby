@@ -147,10 +147,19 @@ jobs:
       - name: Compile rust ext
         run: bundle exec rake compile
 
+      # The ffi cdylib tier (ruby#775): built on one leg so the
+      # Ffi.available? specs (ffi_spec, ffi_cache_bounds_spec, and the
+      # extension-shadowed handle spec) run in every PR instead of only
+      # in the platform-gem smokes.
+      - name: Build the ffi cdylib
+        if: matrix.os == 'ubuntu-22.04' && matrix.ruby == '3.4'
+        run: cargo build -p parsanol_cdylib
+
       - name: Run ruby tests
         run: bundle exec rspec spec/ --format progress
         env:
           PARG_CONFORMANCE_DIR: ${{ github.workspace }}/parsanol-rs/corpus/conformance
+          PARSANOL_FFI_LIB: ${{ matrix.os == 'ubuntu-22.04' && matrix.ruby == '3.4' && 'target/debug/libparsanol.so' || '' }}
 
       - name: Run performance benchmarks
         if: matrix.os == 'ubuntu-22.04' && matrix.ruby == '3.4'

@@ -80,7 +80,105 @@ module Parsanol
           raise Error, "parse failed: #{message}"
         end
 
+        # ---- Handle API (ruby#775) -------------------------------------
+        #
+        # The MRI extension defines _register_grammar, _release_grammar,
+        # _parse_handle and _parse_handle_with_compatibility on
+        # Parsanol::Native. When the prebuilt extension does not load
+        # (JRuby/TruffleRuby, or a Ruby newer than the built binaries)
+        # native.rb binds those names to the methods below, so the handle
+        # API's callers — Parser.grammar_handle, the PARG engine path,
+        # asciichem — run on the cdylib instead of raising NoMethodError
+        # from a half-supported tier.
+        #
+        # The handles are the C ABI's: parsanol_c_register / c_release /
+        # c_parse_len on the process-wide Rust handle map, so a handle
+        # registered on one Ractor parses from any other.
+
+        # The exact message parsanol_c_parse_len reports for a handle the
+        # Rust map does not hold (the extension raises ArgumentError
+        # there, which Native.parse's handle path uses to re-register).
+        UNKNOWN_HANDLE_ERROR = "unknown grammar handle"
+
+        # Register a grammar JSON string; returns the handle (Integer).
+        # Mirrors the extension's _register_grammar (ArgumentError on an
+        # invalid grammar JSON).
+        def register_grammar(grammar_json)
+          binding = require_binding!(state)
+          handle = binding.c_register(grammar_json)
+          if handle.zero?
+            detail = binding.c_last_error.to_s
+            raise ArgumentError, detail.empty? ? "grammar registration failed" : detail
+          end
+
+          handle
+        end
+
+        # Release a handle registered by register_grammar.
+        def release_grammar(handle) # rubocop:disable Naming/PredicateMethod -- mirrors the extension's boolean return
+          st = state
+          return false unless available? && st[:binding]
+
+          st[:binding].c_release(handle)
+          true
+        end
+
+        # Parse by handle, returning the transformed tree — the same
+        # contract as the extension's _parse_handle (which builds Ruby
+        # objects directly). Raises ArgumentError for a handle the Rust
+        # map does not hold (matching the extension's unknown-handle
+        # error) and RuntimeError carrying the deepest-failure wire on a
+        # refusal.
+        def parse_handle(handle, input)
+          st = state
+          binding = require_binding!(st)
+
+          written = parse_into(st, handle, input)
+          if written.positive?
+            return ::Parsanol::Native::BatchDecoder.decode_and_flatten(
+              st[:buffer].read_array_of_uint64(written), input, ::Parsanol::Slice
+            )
+          end
+
+          if binding.c_last_error.to_s == UNKNOWN_HANDLE_ERROR
+            raise ArgumentError, "#{UNKNOWN_HANDLE_ERROR}: #{handle}"
+          end
+
+          raise failure_message(st)
+        end
+
+        # The extension's 4-argument parse entry. The ffi tier runs the
+        # strict portable walker only: "parslet" compatibility (a
+        # separate native layout) is refused, and the diagnostics
+        # storage policy has no effect on the portable walker (the
+        # observable output is identical).
+        def parse_handle_with_compatibility(handle, input, compatibility, diagnostics_policy)
+          unless %w[strict parslet].include?(compatibility)
+            raise ArgumentError, "unknown parsing compatibility: #{compatibility}"
+          end
+          unless %w[legacy pending].include?(diagnostics_policy)
+            raise ArgumentError, "unknown diagnostics policy: #{diagnostics_policy}"
+          end
+          if compatibility == "parslet"
+            raise NotImplementedError,
+                  "the ffi tier supports strict parsing only " \
+                  "(parslet compatibility requires the MRI extension)"
+          end
+
+          parse_handle(handle, input)
+        end
+
         private
+
+        # Bind the cdylib in this Ractor's Context (idempotent) and
+        # return the binding module; raises Error when neither the ffi
+        # gem nor a parsanol cdylib is present.
+        def require_binding!(ffi_state)
+          binding = (available? && ffi_state[:binding]) || nil
+          raise Error, "parsanol FFI library not available" unless binding
+
+          binding
+        end
 
         # The deepest-failure wire when the cdylib carries it (ruby#752):
         # the same "Failed to match: expected ...\n@@parsanol_pos:N
@@ -135,6 +233,23 @@ module Parsanol
         end
 
         def bind_library(path, state) # rubocop:disable Naming/PredicateMethod -- binds and reports success
+          binding_mod = Parsanol::RactorSupport.main_ractor? ? bind_on_main(path) : @binding
+          return false unless binding_mod
+
+          state[:binding] = binding_mod
+          state[:buffer] = nil
+          true
+        end
+
+        # Build the binding once on the MAIN Ractor and hand the same
+        # module to every Context (a Module is shareable read-only).
+        # FFI::Library attaches functions by writing module ivars — a
+        # main-Ractor privilege: a worker's Module.new + attach_function
+        # raises Ractor::IsolationError (ruby#775). Calling the attached
+        # functions from any Ractor is safe; each call copies its args.
+        def bind_on_main(path)
+          return @binding if @binding
+
           binding_mod = Module.new do
             extend FFI::Library
 
@@ -166,11 +281,9 @@ module Parsanol
           # Probe the symbols now so a mismatched library fails loudly
           # at availability time, not at first parse. c_release(0) is a
           # no-op (unknown handle), so the probe has no side effect.
-          probe = binding_mod.c_last_error
+          binding_mod.c_last_error
           binding_mod.c_release(0)
-          state[:binding] = binding_mod
-          state[:buffer] = nil
-          !probe.nil? || true
+          @binding = binding_mod
         end
 
         # Two-call buffer protocol: cap=0 asks for the needed size, then

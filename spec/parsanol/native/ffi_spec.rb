@@ -61,4 +61,62 @@ RSpec.describe Parsanol::Native::Ffi, :native do
       end
     end
   end
+
+  # ruby#775: when the prebuilt extension does not load (ruby-head, a
+  # Ruby newer than the built binaries) the ffi cdylib backs the handle
+  # API on Parsanol::Native. These drive the Ffi methods directly; the
+  # Native delegation runs in a subprocess whose require path shadows
+  # the extension (ffi_tier_handle_spec.rb) and in the installed-gem
+  # smoke.
+  describe "handle API (ruby#775)" do
+    let(:atom) { Parsanol.str("ab").as(:greeting) }
+    let(:grammar_json) { Parsanol::Native::Parser.serialize_grammar(atom) }
+
+    it "parses by registered handle like the extension's _parse_handle",
+       if: described_class.available? do
+      handle = described_class.register_grammar(grammar_json)
+      expect(handle).to be_a(Integer)
+      expect(handle).to be_positive
+
+      expect(described_class.parse_handle(handle, "ab"))
+        .to eq(described_class.parse(atom, "ab"))
+      described_class.release_grammar(handle)
+    end
+
+    it "accepts the four-argument compatibility entry in strict mode",
+       if: described_class.available? do
+      handle = described_class.register_grammar(grammar_json)
+      tree = described_class.parse_handle_with_compatibility(handle, "ab", "strict", "pending")
+
+      expect(tree).to eq(described_class.parse(atom, "ab"))
+      described_class.release_grammar(handle)
+    end
+
+    it "rejects unknown policies and refuses parslet compatibility",
+       if: described_class.available? do
+      handle = described_class.register_grammar(grammar_json)
+
+      expect do
+        described_class.parse_handle_with_compatibility(handle, "ab", "loose", "legacy")
+      end.to raise_error(ArgumentError, /unknown parsing compatibility/)
+      expect do
+        described_class.parse_handle_with_compatibility(handle, "ab", "strict", "turbo")
+      end.to raise_error(ArgumentError, /unknown diagnostics policy/)
+      expect do
+        described_class.parse_handle_with_compatibility(handle, "ab", "parslet", "legacy")
+      end.to raise_error(NotImplementedError, /strict parsing only/)
+    end
+
+    it "raises ArgumentError for a released handle, RuntimeError on refusal",
+       if: described_class.available? do
+      handle = described_class.register_grammar(grammar_json)
+      expect(described_class.release_grammar(handle)).to be(true)
+      expect { described_class.parse_handle(handle, "ab") }
+        .to raise_error(ArgumentError, /unknown grammar handle/)
+
+      live = described_class.register_grammar(grammar_json)
+      expect { described_class.parse_handle(live, "zz") }
+        .to raise_error(RuntimeError, /expected|Parse failed/)
+    end
+  end
 end

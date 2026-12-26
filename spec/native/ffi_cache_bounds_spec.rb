@@ -25,7 +25,7 @@ describe "ffi tier grammar handle bounds", if: Parsanol::Native::Ffi.available? 
       expect(result.to_s).to include("hello-v#{n}")
     end
 
-    handles = Parsanol::Native::Ffi.instance_variable_get(:@handles)
+    handles = Parsanol::Native::Ffi.state[:handles]
     expect(handles.size).to be <= limit
   end
 
