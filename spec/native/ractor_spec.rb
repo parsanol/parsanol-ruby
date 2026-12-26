@@ -149,6 +149,52 @@ RSpec.describe "Parsanol::Native Ractor safety",
     expect(ractor_result(ractor)).to eq("ParseFailed")
   end
 
+  # ruby#764: a worker that parses a grammar the main Ractor registered
+  # borrows main's published handle (same structure hash). That handle
+  # belongs to main's table and must survive the worker's own cleanup.
+  it "leaves a borrowed handle alive when a worker releases its handles" do
+    main_parser = Class.new(Parsanol::Parser) do
+      rule(:digits) { match("[0-9]").repeat(1) }
+      root(:digits)
+    end.new
+    main_handle = Parsanol::Native::Parser.grammar_handle(main_parser.root)
+
+    ractor = Ractor.new do
+      parser = Class.new(Parsanol::Parser) do
+        rule(:digits) { match("[0-9]").repeat(1) }
+        root(:digits)
+      end.new
+      parsed = parser.parse("123")
+      Parsanol::Native.release_handles!
+      parsed.to_s
+    end
+    expect(ractor_result(ractor)).to eq("123")
+
+    expect { Parsanol::Native._parse_handle(main_handle, "7") }.not_to raise_error
+  end
+
+  # ruby#764: a published handle dropped Rust-side (a trim/publish window,
+  # or any stale snapshot) must not trap a worker in the
+  # borrow-fail-invalidate-borrow loop: the key is tombstoned and the
+  # worker registers its own handle.
+  it "re-registers when a borrowed published handle is dead" do
+    main_parser = Class.new(Parsanol::Parser) do
+      rule(:digits) { match("[0-9]").repeat(1) }
+      root(:digits)
+    end.new
+    main_handle = Parsanol::Native::Parser.grammar_handle(main_parser.root)
+    Parsanol::Native._release_grammar(main_handle)
+
+    ractor = Ractor.new do
+      parser = Class.new(Parsanol::Parser) do
+        rule(:digits) { match("[0-9]").repeat(1) }
+        root(:digits)
+      end.new
+      parser.parse("123").to_s
+    end
+    expect(ractor_result(ractor)).to eq("123")
+  end
+
   # Ruby < 3.4: RubyGems' activation monitor is not shareable and an
   # autoload / require from a non-main Ractor raises IsolationError /
   # Ractor::UnsafeError, so a cold Ractor cannot load the extension there.
