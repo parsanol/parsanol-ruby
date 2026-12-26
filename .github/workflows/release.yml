@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       bump_type:
-        description: "Version: 'engine' = the vendored engine's version + the runtime revision (the scheme every runtime uses); 'skip' releases the version on main"
+        description: "Version: 'engine' = the vendored engine's version + the runtime revision (the scheme every runtime uses); 'patch' = the next runtime revision on the pinned engine; 'skip' releases the version on main"
         required: true
         type: choice
         options:
@@ -148,17 +148,30 @@ jobs:
             # workflow's push path — which publishes. This run only
             # prepares the bump; its publish jobs skip (release=false).
             echo "release=false" >> $GITHUB_OUTPUT
+            ENGINE=$(awk '/^name = "parsanol"$/{getline; sub(/^version = "/,""); sub(/"$/,""); print; exit}' Cargo.lock)
             if [ "${{ inputs.bump_type }}" = "custom" ]; then
               VERSION_ARG="${{ inputs.custom_version }}"
             elif [ "${{ inputs.bump_type }}" = "engine" ]; then
               # The engine version this gem pins + the runtime revision.
-              ENGINE=$(awk '/^name = "parsanol"$/{getline; sub(/^version = "/,""); sub(/"$/,""); print; exit}' Cargo.lock)
               REV="${{ inputs.runtime_rev }}"
               if [ -z "$ENGINE" ] || [ "${#REV}" -ne 1 ]; then
                 echo "::error::engine pin not found in Cargo.lock (got '${ENGINE}') or runtime_rev is not one character (got '${REV}')"
                 exit 1
               fi
               VERSION_ARG="$ENGINE.$REV"
+            elif [ "${{ inputs.bump_type }}" = "patch" ]; then
+              # A runtime patch = the next runtime revision on the pinned
+              # engine (1.8.21.6 -> 1.8.21.7). gem-release's own "patch"
+              # bumps the third segment and drops the fourth (1.8.21.6 ->
+              # 1.8.21): the shape that landed with #767, failed every
+              # version spec and tagged v1.8.21.
+              CURRENT=$(grep "VERSION =" lib/parsanol/version.rb | sed 's/.*"\([^"]*\)".*/\1/')
+              CUR_REV="${CURRENT##*.}"
+              if [ -z "$ENGINE" ] || [ "${CURRENT%.*}" != "$ENGINE" ] || ! [[ "$CUR_REV" =~ ^[0-8]$ ]]; then
+                echo "::error::cannot patch ${CURRENT}: it must be the engine version (${ENGINE:-unknown}) + a runtime revision of 0-8"
+                exit 1
+              fi
+              VERSION_ARG="$ENGINE.$((10#$CUR_REV + 1))"
             else
               VERSION_ARG="${{ inputs.bump_type }}"
             fi
@@ -169,6 +182,15 @@ jobs:
             # tag is created by the merge-triggered run, from main).
             gem bump --version $VERSION_ARG
             VERSION=$(grep "VERSION =" lib/parsanol/version.rb | sed 's/.*"\([^"]*\)".*/\1/')
+            REV="${VERSION##*.}"
+            # Whatever the bump_type, what lands on main must be the shape
+            # the push path ships: the engine pin + ONE runtime revision
+            # character. Fail here, before a PR exists, not after a merge.
+            if [ "${{ inputs.bump_type }}" != "custom" ] &&
+               { [ -z "$ENGINE" ] || [ "${#REV}" -ne 1 ] || [ "${VERSION%.*}" != "$ENGINE" ]; }; then
+              echo "::error::bump produced ${VERSION}, not the engine version (${ENGINE:-unknown}) + one runtime revision character"
+              exit 1
+            fi
             git push origin "$BRANCH"
 
             {
