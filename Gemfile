@@ -26,16 +26,18 @@ gem "benchmark-ips", "~> 2.0"
 # For the ffi-tier specs (runtime stays a soft-require)
 gem "ffi"
 
-# For the lutaml string-format bridge specs (runtime stays a
-# soft-require of the consumer). Pinned: lutaml 0.12.48's platform gems
-# cap required_ruby_version at "< 4.1.dev" (0.12.47: "< 4.2.dev"), so a
-# Ruby 4.1 bundle builds the gem from source — and inside the
-# cross-build container that is a cross-compile for the target
-# platform, which rb-sys refuses (the 1.8.21 release attempt). Lift the
-# pin once lutaml ships Ruby 4.1-capable platform gems again.
-gem "lutaml", "= 0.12.47", require: false
-# The lutaml bridge specs need a working XML adapter (moxml -> nokogiri)
-gem "nokogiri", require: false
+# The lutaml string-format bridge specs (runtime stays a soft-require
+# of the consumer), with the XML adapter the bridge needs (moxml ->
+# nokogiri). The cross-build container installs without this group
+# (gem-build.yml / release.yml set `bundle config set --global without
+# bridge`; rb-sys-dock mounts ~/.bundle/config), so a bridge gem without
+# a platform gem for some Ruby — lutaml 0.12.48 ships no Ruby 4.1
+# binary — is built from source on the CI runners only, never with a
+# cross target inside the container (the 1.8.21 release attempt).
+group :bridge do
+  gem "lutaml", require: false
+  gem "nokogiri", require: false
+end
 
 # For type checking
 gem "rbs", "~> 3.0"
