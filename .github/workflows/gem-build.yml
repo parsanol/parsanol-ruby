@@ -182,6 +182,12 @@ jobs:
     name: Build the Ruby 4.1 library (${{ matrix.platform }})
     needs: native
     runs-on: ${{ matrix.runner }}
+    # Only `bundle exec rake compile` and plain-ruby scripts run here, so the
+    # :bridge group (lutaml, nokogiri) stays out of this Ruby 4.1 bundle —
+    # lutaml has no 4.1 platform gem yet and would otherwise build from
+    # source on these runners (the cross-build jobs exclude it the same way).
+    env:
+      BUNDLE_WITHOUT: bridge
     strategy:
       fail-fast: false
       matrix:
