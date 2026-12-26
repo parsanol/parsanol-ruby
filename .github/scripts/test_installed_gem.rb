@@ -263,45 +263,59 @@ end
 # LoadError must be observable. Simulated in a subprocess whose require
 # path shadows both extension files.
 puts 'Test 10: Testing the ffi-tier handle API (extension load failure)...'
-begin
-  require 'open3'
-  require 'tmpdir'
-  require 'rbconfig'
+# The ffi gem is the cdylib tier's SOFT runtime dependency (the gemspec
+# does not depend on it): without it the tier cannot load and this path
+# cannot run. The Linux/macOS smoke legs install it; a leg without it
+# (Windows) reports INFO instead of failing.
+ffi_gem_present = begin
+  require 'ffi'
+  true
+rescue LoadError
+  false
+end
+if ffi_gem_present
+  begin
+    require 'open3'
+    require 'tmpdir'
+    require 'rbconfig'
 
-  Dir.mktmpdir('parsanol-ext-shadow') do |shadow|
-    versioned = File.join(shadow, 'parsanol', RUBY_VERSION.split('.').take(2).join('.'))
-    FileUtils.mkdir_p(versioned)
-    File.write(File.join(versioned, 'parsanol_native.rb'),
-               "raise LoadError, 'simulated ABI mismatch (ruby#775)'\n")
-    File.write(File.join(shadow, 'parsanol', 'parsanol_native.rb'),
-               "raise LoadError, 'cannot load such file -- parsanol/parsanol_native (simulated)'\n")
-    script = <<~RUBY
-      require 'parsanol'
-      abort 'the MRI extension loaded' if Parsanol::Native::Parser.extension_loaded?
-      error = Parsanol::Native.native_load_error.to_s
-      abort "load error not surfaced: \#{error.inspect}" unless error.include?('simulated ABI mismatch')
-      abort 'the ffi cdylib tier is not available' unless Parsanol::Native::Ffi.available?
-      parser = Class.new(Parsanol::Parser) do
-        rule(:num) { match('[0-9]').repeat(1) }
-        root(:num)
-      end.new
-      handle = Parsanol::Native::Parser.grammar_handle(parser.root, diagnostics_policy: :pending)
-      raw = Parsanol::Native._parse_handle_with_compatibility(handle, '123', 'strict', 'pending')
-      tree = Parsanol::Native::BatchDecoder.decode_and_flatten(raw, '123', Parsanol::Slice)
-      abort "compat tree: \#{tree.inspect}" unless tree.to_s == '123'
-      raw = Parsanol::Native._parse_handle(handle, '456')
-      tree = Parsanol::Native::BatchDecoder.decode_and_flatten(raw, '456', Parsanol::Slice)
-      abort "handle tree: \#{tree.inspect}" unless tree.to_s == '456'
-      puts 'ok'
-    RUBY
-    out, status = Open3.capture2e(RbConfig.ruby, '-I', shadow, '-e', script)
-    raise "ffi-tier handle subprocess failed:\n#{out}" unless status.success? && out.include?('ok')
+    Dir.mktmpdir('parsanol-ext-shadow') do |shadow|
+      versioned = File.join(shadow, 'parsanol', RUBY_VERSION.split('.').take(2).join('.'))
+      FileUtils.mkdir_p(versioned)
+      File.write(File.join(versioned, 'parsanol_native.rb'),
+                 "raise LoadError, 'simulated ABI mismatch (ruby#775)'\n")
+      File.write(File.join(shadow, 'parsanol', 'parsanol_native.rb'),
+                 "raise LoadError, 'cannot load such file -- parsanol/parsanol_native (simulated)'\n")
+      script = <<~RUBY
+        require 'parsanol'
+        abort 'the MRI extension loaded' if Parsanol::Native::Parser.extension_loaded?
+        error = Parsanol::Native.native_load_error.to_s
+        abort "load error not surfaced: \#{error.inspect}" unless error.include?('simulated ABI mismatch')
+        abort 'the ffi cdylib tier is not available' unless Parsanol::Native::Ffi.available?
+        parser = Class.new(Parsanol::Parser) do
+          rule(:num) { match('[0-9]').repeat(1) }
+          root(:num)
+        end.new
+        handle = Parsanol::Native::Parser.grammar_handle(parser.root, diagnostics_policy: :pending)
+        raw = Parsanol::Native._parse_handle_with_compatibility(handle, '123', 'strict', 'pending')
+        tree = Parsanol::Native::BatchDecoder.decode_and_flatten(raw, '123', Parsanol::Slice)
+        abort "compat tree: \#{tree.inspect}" unless tree.to_s == '123'
+        raw = Parsanol::Native._parse_handle(handle, '456')
+        tree = Parsanol::Native::BatchDecoder.decode_and_flatten(raw, '456', Parsanol::Slice)
+        abort "handle tree: \#{tree.inspect}" unless tree.to_s == '456'
+        puts 'ok'
+      RUBY
+      out, status = Open3.capture2e(RbConfig.ruby, '-I', shadow, '-e', script)
+      raise "ffi-tier handle subprocess failed:\n#{out}" unless status.success? && out.include?('ok')
+    end
+    puts '  PASS: the ffi handle API parses by handle when the extension cannot load'
+  rescue StandardError => e
+    puts "  FAIL: ffi-tier handle error: #{e.message}"
+    puts e.backtrace.first(5).join("\n")
+    exit 1
   end
-  puts '  PASS: the ffi handle API parses by handle when the extension cannot load'
-rescue StandardError => e
-  puts "  FAIL: ffi-tier handle error: #{e.message}"
-  puts e.backtrace.first(5).join("\n")
-  exit 1
+else
+  puts '  INFO: the ffi gem is not installed; the ffi cdylib tier needs it (soft runtime dependency) - not exercised'
 end
 
 puts ''
