@@ -65,7 +65,9 @@ permissions:
 # image recipe at the pinned commit on that base (actions/rb-sys-dock-image).
 # rake-compiler-dock v1.13.0 with the 4.1.0 final cross rubies is pending
 # upstream (rake-compiler/rake-compiler-dock#222, PR #226); switch this base
-# to the stable image and drop the rc2 recipe once it is released.
+# to the stable image and drop the rc2 recipe once it is released (the
+# checklist is ruby#761: the osxcross layer, the 1.100.1 toolchain pin and
+# the ruby41 job retirement are part of the move).
 # The Rust toolchain is pinned: 1.101.0 segfaults the x64-mingw-ucrt
 # extension (gem-build.yml has the A/B).
 env:
