@@ -25,6 +25,13 @@ module Parsanol
     # never-matching placeholder that explodes mid-parse.
     class UnsupportedGrammar < ArgumentError; end
 
+    # The grammar-cache entries exist only in the MRI extension; the ffi
+    # cdylib tier has no engine-side grammar cache to size or clear
+    # (ruby#775).
+    EXTENSION_CACHE_API_MESSAGE =
+      "the grammar cache API requires the MRI extension " \
+      "(the ffi tier has no engine grammar cache)"
+
     # ffi-gem cdylib tier: lazy — only loaded when the MRI extension is absent.
     autoload :Ffi, "parsanol/native/ffi"
     # Dynamic-atom callbacks: autoloaded so the serializer's reference
@@ -46,6 +53,51 @@ module Parsanol
       def reference_available?
         available? && Parser.extension_loaded? &&
           respond_to?(:_parse_handle_reference)
+      end
+
+      # ---- FFI-tier handle API (ruby#775) ----------------------------
+      #
+      # The MRI extension defines these module functions on load (magnus
+      # init.rs). When the prebuilt extension does not load — JRuby/
+      # TruffleRuby, or a Ruby newer than the built binaries — the ffi
+      # cdylib backs the same names, so the handle API's callers
+      # (Parser.grammar_handle, the PARG engine path, asciichem) keep
+      # working instead of raising NoMethodError from a half-supported
+      # tier. The extension's definitions replace these when it loads.
+
+      def _register_grammar(grammar_json)
+        Ffi.register_grammar(grammar_json)
+      end
+
+      def _release_grammar(handle)
+        Ffi.release_grammar(handle)
+      end
+
+      def _parse_handle(handle, input)
+        Ffi.parse_handle(handle, input)
+      end
+
+      def _parse_handle_with_compatibility(handle, input, compatibility, diagnostics_policy)
+        Ffi.parse_handle_with_compatibility(handle, input, compatibility, diagnostics_policy)
+      end
+
+      # Why the MRI extension did not load (a String naming the
+      # LoadError), or nil when it loaded (or was never tried). The load
+      # probe swallows the error so the ffi tier can take over; this
+      # keeps the cause observable (ruby#775).
+      def native_load_error
+        @native_load_error || Parsanol::Context.current.availability[:ext_load_error]
+      end
+
+      # Message for a failed extension load: the versioned require's
+      # error is the informative one (a prebuilt gem ships only the
+      # versioned path); the fallback's is appended when it differs.
+      def native_load_error_message(versioned_error, fallback_error)
+        message = "#{versioned_error.class}: #{versioned_error.message}"
+        return message if fallback_error.message == versioned_error.message
+
+        "#{message} (fallback require parsanol/parsanol_native: " \
+          "#{fallback_error.class}: #{fallback_error.message})"
       end
 
       # Parse input with a Ruby grammar, returning clean AST with lazy line/column.
@@ -196,7 +248,7 @@ module Parsanol
       # Clear grammar caches (call if grammar changes)
       def clear_cache
         Parser.clear_cache
-        clear_grammar_cache if available?
+        clear_grammar_cache if Parser.extension_loaded?
       end
 
       # Release every Rust-side grammar handle REGISTERED BY THIS RACTOR
@@ -219,6 +271,9 @@ module Parsanol
       # @return [nil]
       def clear_grammar_cache
         raise LoadError, "Native parser not available" unless available?
+        unless Parser.extension_loaded?
+          raise NotImplementedError, EXTENSION_CACHE_API_MESSAGE
+        end
 
         _clear_grammar_cache
       end
@@ -228,6 +283,9 @@ module Parsanol
       # @return [Integer] Number of cached grammars
       def grammar_cache_size
         raise LoadError, "Native parser not available" unless available?
+        unless Parser.extension_loaded?
+          raise NotImplementedError, EXTENSION_CACHE_API_MESSAGE
+        end
 
         _grammar_cache_size
       end
@@ -237,6 +295,9 @@ module Parsanol
       # @return [Integer] Maximum cache capacity
       def grammar_cache_capacity
         raise LoadError, "Native parser not available" unless available?
+        unless Parser.extension_loaded?
+          raise NotImplementedError, EXTENSION_CACHE_API_MESSAGE
+        end
 
         _grammar_cache_capacity
       end
@@ -244,7 +305,7 @@ module Parsanol
       # Get cache statistics
       def cache_stats
         stats = Parser.cache_stats
-        if available?
+        if Parser.extension_loaded?
           stats[:rust_grammar_cache_size] = grammar_cache_size
           stats[:rust_grammar_cache_capacity] = grammar_cache_capacity
         end
@@ -395,6 +456,12 @@ module Parsanol
       # by handle exactly like #parse; the Rust side returns
       # [value, end_pos] with trailing input unconsumed.
       def parse_prefix(grammar, input)
+        unless respond_to?(:_parse_handle_prefix)
+          raise NotImplementedError,
+                "native prefix mode requires the MRI extension " \
+                "(the ffi tier parses whole inputs only)"
+        end
+
         handle = Parser.grammar_handle(grammar)
 
         begin
@@ -559,6 +626,7 @@ end
 module Parsanol
   module Native
     @native_state = :pending
+    @native_load_error = nil
 
     class << self
       def native_load!
@@ -569,11 +637,12 @@ module Parsanol
           ruby_version = RUBY_VERSION.split(".").take(2).join(".")
           require "parsanol/#{ruby_version}/parsanol_native"
           :loaded
-        rescue LoadError
+        rescue LoadError => e
           begin
             require "parsanol/parsanol_native"
             :loaded
-          rescue LoadError
+          rescue LoadError => fallback_error
+            record_native_load_error(e, fallback_error)
             :unavailable
           end
         rescue StandardError => e
@@ -591,6 +660,19 @@ module Parsanol
       end
 
       private
+
+      # Keep the swallowed LoadError observable (ruby#775): the reason
+      # lands in this thread's Context (any Ractor) and, on the main
+      # Ractor, in a shareable module value every Ractor reads through
+      # Native.native_load_error; -w prints it once.
+      def record_native_load_error(versioned_error, fallback_error)
+        message = native_load_error_message(versioned_error, fallback_error)
+        Parsanol::Context.current.availability[:ext_load_error] = message
+        return unless Parsanol::RactorSupport.main_ractor?
+
+        @native_load_error = Parsanol::RactorSupport.shareable_value(message)
+        warn "parsanol: native extension did not load: #{message}" if $VERBOSE
+      end
 
       # Compiled VM programs are cached on disk across processes; naming
       # this gem release in the cache key means a new release never runs
