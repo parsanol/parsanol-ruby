@@ -97,16 +97,18 @@ jobs:
       # workflow-level RB_SYS_DOCK_* comment) and point rb-sys-dock at it
       # through RCD_IMAGE; it falls back to the arm-linux recipe for
       # arm-linux-gnu (ruby#710).
-      # rb-sys-dock mounts the host's ~/.bundle/config into the container
-      # read-only and runs `bundle install` there for each cross ruby. The
-      # container needs only the default group (rake, rake-compiler, rb_sys
-      # and the gemspec's runtime deps), so the dev-only :bridge group
-      # (lutaml, nokogiri) stays out: no bridge gem's platform-gem coverage
-      # can break the release build again (lutaml 0.12.48 ships no Ruby 4.1
-      # binary, so a Ruby 4.1 bundle built it from source with the cross
-      # target — the 1.8.21 release attempt).
+      # The container mounts the repo checkout and runs `bundle install` in
+      # it per cross ruby, so a PROJECT config (.bundle/config, written by
+      # --local) is what bundler reads there — the global ~/.bundle/config
+      # rb-sys-dock mounts is exposed as BUNDLE_HOME, which bundler ignores
+      # (run 51914771522 still compiled lutaml). The container needs only
+      # the default group (rake, rake-compiler, rb_sys, the gemspec's
+      # runtime deps): the dev-only :bridge group (lutaml, nokogiri) stays
+      # out, so no bridge gem's platform-gem coverage can break the release
+      # build again (lutaml 0.12.48 ships no Ruby 4.1 binary, so a Ruby 4.1
+      # bundle built it from source with the cross target — 1.8.21).
       - name: Keep the bridge gems out of the cross-build bundle
-        run: bundle config set --global without bridge
+        run: bundle config set --local without bridge
 
       - uses: ./.github/actions/rb-sys-dock-image
         with:
