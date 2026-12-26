@@ -199,6 +199,10 @@ jobs:
           PARSANOL_REQUIRE_NATIVE: ${{ matrix.ruby-version == '4.1' && '1' || '0' }}
         run: |
           gem install pkg/parsanol-*.gem --verbose
+          # The ffi cdylib tier's soft runtime dependency (ruby#775): the
+          # installed-gem smoke's ffi-tier handle test needs it. The
+          # Windows legs skip that test when the gem is absent.
+          gem install ffi --no-document
           ruby .github/scripts/test_installed_gem.rb
 
   # Smoke test Linux ARM64 gem (4.1 leg: see smoke-linux)
@@ -227,6 +231,10 @@ jobs:
           PARSANOL_REQUIRE_NATIVE: ${{ matrix.ruby-version == '4.1' && '1' || '0' }}
         run: |
           gem install pkg/parsanol-*.gem --verbose
+          # The ffi cdylib tier's soft runtime dependency (ruby#775): the
+          # installed-gem smoke's ffi-tier handle test needs it. The
+          # Windows legs skip that test when the gem is absent.
+          gem install ffi --no-document
           ruby .github/scripts/test_installed_gem.rb
 
   # Smoke test macOS Apple Silicon gem (4.1 leg: see smoke-linux)
@@ -255,6 +263,10 @@ jobs:
           PARSANOL_REQUIRE_NATIVE: ${{ matrix.ruby-version == '4.1' && '1' || '0' }}
         run: |
           gem install pkg/parsanol-*.gem --verbose
+          # The ffi cdylib tier's soft runtime dependency (ruby#775): the
+          # installed-gem smoke's ffi-tier handle test needs it. The
+          # Windows legs skip that test when the gem is absent.
+          gem install ffi --no-document
           ruby .github/scripts/test_installed_gem.rb
 
   # Smoke test macOS Intel gem (4.1 leg: see smoke-linux)
@@ -283,6 +295,10 @@ jobs:
           PARSANOL_REQUIRE_NATIVE: ${{ matrix.ruby-version == '4.1' && '1' || '0' }}
         run: |
           gem install pkg/parsanol-*.gem --verbose
+          # The ffi cdylib tier's soft runtime dependency (ruby#775): the
+          # installed-gem smoke's ffi-tier handle test needs it. The
+          # Windows legs skip that test when the gem is absent.
+          gem install ffi --no-document
           ruby .github/scripts/test_installed_gem.rb
 
   # Smoke test Windows x64 gem
