@@ -7,9 +7,7 @@
 # the x64-mingw32 stub is lib-only by design; neither carries an engine.
 # The same guard rides the logifos-ruby train (logifos-ruby#20), where it
 # was added after a release shipped platform gems with no engine in them.
-# The Linux and macOS gems carry the cross-built Ruby 4.1 library; with
-# `--with-ruby41` the four platforms the ruby41 job re-splices (see
-# RUBY41_PLATFORMS) are required to carry their natively built one.
+# The Linux and macOS gems carry the cross-built Ruby 4.1 library.
 
 require "rubygems/package"
 
@@ -26,12 +24,9 @@ EXTENSION_VERSIONS = {
   "x64-mingw-ucrt" => %w[3.2 3.3 3.4 4.0]
 }.freeze
 # The Linux and macOS gems carry the Ruby 4.1 library cross-built on the
-# rake-compiler-dock 1.13.0.rc2 base (4.1.0-preview2 cross rubies, ABI 8 —
-# the ABI 4.1.0 final declares; ruby#736). The ruby41 job still compiles the
-# library natively on the four runners ruby/setup-ruby builds 4.1 on and
-# splices lib/parsanol/4.1/parsanol_native.{so,bundle} over the cross-built
-# one; `--with-ruby41` requires that library for those four platforms.
-RUBY41_PLATFORMS = %w[x86_64-linux-gnu aarch64-linux-gnu arm64-darwin x86_64-darwin].freeze
+# rake-compiler-dock 1.13.0 base (4.1.0 final cross rubies, ABI 8;
+# ruby#736): lib/parsanol/4.1/parsanol_native.{so,bundle} on every platform
+# that builds an extension.
 # The extension takes the Ruby build's DLEXT (so on Linux and mingw, bundle
 # on darwin); the cdylib keeps the name cargo gives it.
 EXTENSION = {
@@ -40,8 +35,7 @@ EXTENSION = {
   "mingw" => ["so", "parsanol.dll"]
 }.freeze
 
-with_ruby41 = ARGV.include?("--with-ruby41")
-patterns = ARGV.reject { |arg| arg == "--with-ruby41" }
+patterns = ARGV
 gems = patterns.flat_map do |pattern|
   File.directory?(pattern) ? Dir.glob(File.join(pattern, "*.gem")) : Dir.glob(pattern)
 end
@@ -57,7 +51,6 @@ failures = gems.flat_map do |gem|
 
   extension, cdylib = family[1]
   versions = EXTENSION_VERSIONS.fetch(platform, RUBY_VERSIONS)
-  versions += ["4.1"] if with_ruby41 && RUBY41_PLATFORMS.include?(platform)
   expected = versions.map { |version| "lib/parsanol/#{version}/parsanol_native.#{extension}" }
   expected << "lib/parsanol/native/#{cdylib}"
   missing = expected.reject { |path| spec.files.include?(path) }
