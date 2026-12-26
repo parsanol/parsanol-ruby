@@ -226,8 +226,8 @@ module Parsanol
           # borrowed_handles so no release path here frees the main
           # Ractor's entry (ruby#764), and skipped for good when a
           # borrowed handle turns out dead Rust-side (dead_shared_keys).
-          if !legacy && !dead_shared_keys.key?(cache_key) &&
-             (shared = published_handles[cache_key])
+          shared = (published_handles[cache_key] unless legacy || dead_shared_keys.key?(cache_key))
+          if shared
             handle_cache[cache_key] = shared
             borrowed_handles[cache_key] = shared
             apply_diagnostics_policy(shared, diagnostics_policy)

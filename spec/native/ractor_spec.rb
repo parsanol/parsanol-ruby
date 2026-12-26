@@ -154,23 +154,23 @@ RSpec.describe "Parsanol::Native Ractor safety",
   # belongs to main's table and must survive the worker's own cleanup.
   it "leaves a borrowed handle alive when a worker releases its handles" do
     main_parser = Class.new(Parsanol::Parser) do
-      rule(:digits) { match("[0-9]").repeat(1) }
-      root(:digits)
+      rule(:word) { match("[a-z]").repeat(1) >> str("-end") }
+      root(:word)
     end.new
     main_handle = Parsanol::Native::Parser.grammar_handle(main_parser.root)
 
     ractor = Ractor.new do
       parser = Class.new(Parsanol::Parser) do
-        rule(:digits) { match("[0-9]").repeat(1) }
-        root(:digits)
+        rule(:word) { match("[a-z]").repeat(1) >> str("-end") }
+        root(:word)
       end.new
-      parsed = parser.parse("123")
+      parsed = parser.parse("abc-end")
       Parsanol::Native.release_handles!
       parsed.to_s
     end
-    expect(ractor_result(ractor)).to eq("123")
+    expect(ractor_result(ractor)).to eq("abc-end")
 
-    expect { Parsanol::Native._parse_handle(main_handle, "7") }.not_to raise_error
+    expect { Parsanol::Native._parse_handle(main_handle, "xyz-end") }.not_to raise_error
   end
 
   # ruby#764: a published handle dropped Rust-side (a trim/publish window,
@@ -179,20 +179,20 @@ RSpec.describe "Parsanol::Native Ractor safety",
   # worker registers its own handle.
   it "re-registers when a borrowed published handle is dead" do
     main_parser = Class.new(Parsanol::Parser) do
-      rule(:digits) { match("[0-9]").repeat(1) }
-      root(:digits)
+      rule(:num) { match("[0-9]").repeat(1) >> str(";") }
+      root(:num)
     end.new
     main_handle = Parsanol::Native::Parser.grammar_handle(main_parser.root)
     Parsanol::Native._release_grammar(main_handle)
 
     ractor = Ractor.new do
       parser = Class.new(Parsanol::Parser) do
-        rule(:digits) { match("[0-9]").repeat(1) }
-        root(:digits)
+        rule(:num) { match("[0-9]").repeat(1) >> str(";") }
+        root(:num)
       end.new
-      parser.parse("123").to_s
+      parser.parse("42;").to_s
     end
-    expect(ractor_result(ractor)).to eq("123")
+    expect(ractor_result(ractor)).to eq("42;")
   end
 
   # Ruby < 3.4: RubyGems' activation monitor is not shareable and an
