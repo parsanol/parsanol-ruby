@@ -13,15 +13,12 @@ require "rubygems/package"
 
 RUBY_VERSIONS = %w[3.2 3.3 3.4 4.0 4.1].freeze
 ENGINELESS = %w[ruby x64-mingw32].freeze
-# The Windows platforms carry no Ruby 4.1 extension: Ruby 4.1 makes rb_len_t
-# 64-bit there (NEWS Feature #22400) and magnus passes c_long for lengths, so
-# the mingw 4.1 builds do not compile; Ruby 4.1 on Windows loads the vendored
-# cdylib through the ffi tier. Windows ARM64 also has no Ruby 3.2 or 3.3
-# build: rake-compiler finds no rbconfig for them and builds the extension
-# for 3.4 and 4.0 alone.
+# Windows ARM64 has no Ruby 3.2 or 3.3 build: rake-compiler finds no
+# rbconfig for them and builds the extension for 3.4 and up alone. x64
+# Windows builds every Ruby in RUBY_VERSIONS: its 4.1 extension is
+# cross-built through the vendored magnus (the rb_len_t fix, ruby#785).
 EXTENSION_VERSIONS = {
-  "aarch64-mingw-ucrt" => %w[3.4 4.0],
-  "x64-mingw-ucrt" => %w[3.2 3.3 3.4 4.0]
+  "aarch64-mingw-ucrt" => %w[3.4 4.0 4.1]
 }.freeze
 # The Linux and macOS gems carry the Ruby 4.1 library cross-built on the
 # rake-compiler-dock 1.13.0 base (4.1.0 final cross rubies, ABI 8;

@@ -6,7 +6,7 @@ members = ["ext/parsanol_native", "ext/parsanol_cdylib"]
 # then compiles its Rust extension from source there, and cargo rejects a
 # package under a workspace root it is not a member of ("current package
 # believes it's in a workspace when it is not").
-exclude = ["vendor"]
+exclude = ["vendor", "ext/vendor"]
 
 [profile.release]
 opt-level = 3
@@ -14,9 +14,13 @@ lto = "off"
 codegen-units = 1
 debug = true
 
-# rb-sys is pinned to a git rev (abec4877) that includes fixes not yet on
+# bp-sys is pinned to a git rev (abec4877) that includes fixes not yet on
 # crates.io — the arm-linux lld fix and the Ruby 4.1 rb_matchext_struct
-# opaque-list exclusion (#741). magnus 0.9 is now on crates.io — no
-# magnus patch is needed.
+# opaque-list exclusion (#741).
+#
+# magnus 0.9.4 is vendored with the Ruby 4.1 rb_len_t fix for 64-bit
+# Windows (parsanol-ruby#785): ext/vendor/magnus/Cargo.toml has the detail.
+# Drop the vendored tree and this entry once magnus ships the fix.
 [patch.crates-io]
 rb-sys = { git = "https://github.com/oxidize-rb/rb-sys.git", rev = "abec487794e908039ccefb3744fcb8f464a0b67e" }
+magnus = { path = "ext/vendor/magnus" }
