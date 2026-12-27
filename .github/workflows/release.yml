@@ -354,20 +354,17 @@ jobs:
           recipe-rev: ${{ env.RB_SYS_DOCK_RECIPE_REV }}
           rust-toolchain: ${{ env.RB_SYS_DOCK_RUST_TOOLCHAIN }}
 
-      # The cross ruby set: 4.1.0 on every platform except mingw-ucrt
-      # (magnus does not compile against Ruby 4.1's 64-bit rb_len_t on
-      # Windows — gem-build.yml has the detail); the Windows platform gems
-      # keep the 3.2-4.0 binaries and Ruby 4.1 on Windows runs the ffi tier.
-      - name: Name the cross ruby set for this platform
+      # The cross ruby set: 4.1.0 on every platform, mingw-ucrt included.
+      # Ruby 4.1 makes rb_len_t 64-bit on 64-bit Windows (NEWS Feature
+      # #22400), where long stays 32-bit; the vendored magnus carries the
+      # rb_len_t fix (ext/vendor/magnus, applied through [patch.crates-io]
+      # in Cargo.toml — ruby#785), so the mingw cross rubies build the 4.1
+      # extension too and a Ruby 4.1 install on Windows loads the MRI
+      # extension instead of the ffi cdylib tier.
+      - name: Name the cross ruby set
         id: rubies
-        env:
-          PLATFORM: ${{ matrix.ruby-platform }}
         run: |
-          if [[ "$PLATFORM" == *mingw* ]]; then
-            echo "ruby_cc_version=4.0.7:3.4.11:3.3.12:3.2.11" >> "$GITHUB_OUTPUT"
-          else
-            echo "ruby_cc_version=4.1.0:4.0.7:3.4.11:3.3.12:3.2.11" >> "$GITHUB_OUTPUT"
-          fi
+          echo "ruby_cc_version=4.1.0:4.0.7:3.4.11:3.3.12:3.2.11" >> "$GITHUB_OUTPUT"
 
       # The image and the cross ruby set are the ones gem-build.yml builds
       # with (ruby#736). rb_sys 0.9.130 pins rake-compiler-dock 1.12.0, whose
@@ -560,16 +557,24 @@ jobs:
           ruby .github/scripts/test_installed_gem.rb
 
   # Smoke test Windows x64 gem
+  # Both legs install the gem that publishes. PARSANOL_REQUIRE_NATIVE makes
+  # the Ruby 4.1 leg fail unless the MRI extension is the loaded tier: the
+  # 4.1 binary is cross-built through the vendored magnus (ruby#785), and a
+  # Ruby 4.1 install falling back to the ffi tier is the ruby#756 failure.
   smoke-windows:
     name: Smoke test Windows x64
     needs: build
     runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby-version: ["3.4", "4.1"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "3.4"
+          ruby-version: ${{ matrix.ruby-version }}
 
       - uses: actions/download-artifact@v4
         with:
@@ -577,6 +582,8 @@ jobs:
           path: pkg/
 
       - name: Install and test gem
+        env:
+          PARSANOL_REQUIRE_NATIVE: ${{ matrix.ruby-version == '4.1' && '1' || '0' }}
         run: |
           gem install pkg/parsanol-*.gem --verbose
           ruby .github/scripts/test_installed_gem.rb
@@ -608,7 +615,7 @@ jobs:
   # on 4.1.0-preview2 and on 4.1.0 final (both ABI 8) with "incompatible ABI
   # version of binary", and no release job ever loaded them.
   #
-  # The 4.1 library is cross-built into every Linux and macOS platform gem
+  # The 4.1 library is cross-built into every Linux, macOS and Windows platform gem
   # (assert_bundled_engine.rb guards it), so its absence fails the release:
   # the platform gems admit Ruby 4.1, and without the library a 4.1
   # install silently runs the ffi tier (ruby#756). The direct require also
