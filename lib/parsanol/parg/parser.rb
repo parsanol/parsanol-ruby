@@ -33,12 +33,20 @@ module Parsanol
                     preprocess entry table_lookup custom state set switch
                     push pop peek shift inc dec count
                     skip until atomic capture].freeze
+      # The lexer command spellings of the `tokens` block (rs#1105).
+      TOKEN_COMMANDS = {
+        "skip" => :skip, "more" => :more, "popMode" => :pop_mode,
+        "mode" => :mode, "pushMode" => :push_mode,
+        "type" => :type, "channel" => :channel
+      }.freeze
+      ARGUMENTLESS_TOKEN_COMMANDS = %i[skip more pop_mode].freeze
 
       def initialize(text)
         @tokens = Lexer.new(text).tokens
         @pos = 0
         @source_text = text
         @brace_depth = 0
+        @in_token_rule_body = false
       end
 
       def parse
@@ -351,6 +359,17 @@ module Parsanol
             skip_newlines
             next
           end
+          # The lexer token layer (`tokens { ... }`, rs#1105) sits inside
+          # the grammar block. Contextual like `tables {`: a rule named
+          # `tokens` still parses (`tokens = ...`), only `tokens {` opens
+          # the block.
+          if peek&.type == :ident && peek.value == "tokens" &&
+              @tokens[@pos + 1]&.type == :punct && @tokens[@pos + 1]&.value == "{"
+            advance
+            parse_tokens_block(document)
+            skip_newlines
+            next
+          end
           if peek&.type == :ident && peek.value == "skip"
             advance
             punct("=")
@@ -555,6 +574,9 @@ module Parsanol
       def stop_element?
         peek.nil? || (peek.type == :newline && @brace_depth.zero?) ||
           (peek.type == :punct && ["/", ")", "]", "}"].include?(peek.value)) ||
+          # A token rule body ends where its `->` lexer commands begin
+          # (rs#1105); nowhere else may an arrow stand in an expression.
+          (peek.type == :arrow && @in_token_rule_body) ||
           # `capture:` suffix terminates the skip declaration's RHS
           # (parsanol-ruby#152); everywhere else parse_element's guard
           # rejects it.
@@ -1161,6 +1183,125 @@ module Parsanol
 
       def describe_token(token)
         token ? "#{token.type}:#{token.value.inspect}" : "EOF"
+      end
+
+      # `tokens { NAME = expr [-> cmd, …]  mode M { … } }` (#1105): the
+      # lexer token layer. Rules before any `mode` block belong to the
+      # default mode (`DEFAULT_MODE`); a `mode M { … }` block's rules are
+      # active only after a mode switch to `M`.
+      def parse_tokens_block(document)
+        punct("{")
+        document.token_default_mode ||= Document::DEFAULT_TOKEN_MODE
+        parse_token_rules(document, document.token_default_mode)
+      end
+
+      # One `{ … }` level of the tokens block: token rules until the
+      # closing brace, with nested `mode NAME { … }` blocks.
+      def parse_token_rules(document, mode_name)
+        loop do
+          skip_newlines
+          if peek.nil?
+            raise ParseError.new("unterminated tokens block", @tokens.last&.offset)
+          end
+
+          if peek.type == :punct && peek.value == "}"
+            advance
+            return
+          end
+          if peek.type == :ident && peek.value == "mode" &&
+              @tokens[@pos + 1]&.type == :ident &&
+              @tokens[@pos + 2]&.type == :punct && @tokens[@pos + 2]&.value == "{"
+            advance
+            name = ident.value
+            punct("{")
+            token_mode_entry(document, name)
+            parse_token_rules(document, name)
+            next
+          end
+          name, node, commands, offset = parse_token_rule
+          mode = token_mode_entry(document, mode_name)
+          if mode.rules.any? { |existing| existing.name == name }
+            raise ParseError.new(
+              "duplicate token rule #{name.inspect} in mode #{mode_name.inspect}",
+              offset,
+            )
+          end
+          mode.rules << Document::TokenRule.new(name, node, commands)
+        end
+      end
+
+      # The mode entry with this name, created on first mention (mode
+      # blocks merge into existing modes, in declaration order).
+      def token_mode_entry(document, name)
+        existing = document.token_modes.find { |mode| mode.name == name }
+        return existing if existing
+
+        mode = Document::TokenMode.new(name, [])
+        document.token_modes << mode
+        mode
+      end
+
+      # `NAME = <line expression> [-> cmd, cmd …]` (#1105).
+      def parse_token_rule
+        name_token = ident
+        name = name_token.value
+        punct("=")
+        if peek.nil? || peek.type == :newline || peek.type == :arrow ||
+            (peek.type == :punct && peek.value == "}")
+          raise ParseError.new(
+            "token rule #{name.inspect} has an empty body",
+            peek&.offset || name_token.offset,
+          )
+        end
+        node = parse_token_body
+        commands = []
+        if peek&.type == :arrow
+          advance
+          loop do
+            commands << parse_token_command
+            break unless peek&.type == :punct && peek.value == ","
+
+            advance
+          end
+        end
+        [name, node, commands, name_token.offset]
+      end
+
+      # A token rule body is a line expression: newlines terminate it,
+      # and the `->` lexer commands terminate its final sequence.
+      def parse_token_body
+        @in_token_rule_body = true
+        parse_choice
+      ensure
+        @in_token_rule_body = false
+      end
+
+      # One `->` lexer command (#1105): `skip`, `more`, `popMode`, or
+      # `type(NAME)` / `channel(NAME)` / `mode(NAME)` / `pushMode(NAME)`.
+      def parse_token_command
+        token = ident
+        name = token.value
+        kind = TOKEN_COMMANDS[name]
+        unless kind
+          raise ParseError.new(
+            "unknown lexer command #{name.inspect} (use skip, more, type(NAME), " \
+            "channel(NAME), mode(NAME), pushMode(NAME), or popMode)",
+            token.offset,
+          )
+        end
+        return Document::TokenCommand.new(kind) if ARGUMENTLESS_TOKEN_COMMANDS.include?(kind)
+
+        punct("(")
+        target = peek
+        unless target && %i[ident num].include?(target.type)
+          raise ParseError.new(
+            "#{name}(…) expects a name or a number",
+            target&.offset || token.offset,
+          )
+        end
+        advance
+        punct(")")
+        Document::TokenCommand.new(kind, target.value)
       end
 
       # `state <slot>: <type> [= <default>]` (#644): a typed state-slot

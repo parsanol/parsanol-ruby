@@ -1,0 +1,22 @@
+grammar TokensFixture version "1.0.0" edition 2 {
+  tokens {
+    WS = 1*( %x20 / %x09 / %x0A ) -> skip
+    COMMENT = ( "/" "/" *( %x20-7E ) ) -> channel(HIDDEN)
+    LETTER = %x41-5A
+    NAME = ( LETTER *( LETTER / %x30-39 ) )
+    NUM = ( %x30-39 ) -> type(NUMBER)
+    HEX = ( %x30-39 ) -> more
+    HEX_END = ( %x41-46 ) -> type(HEXADEC)
+    mode STR {
+      OPEN = %x22 -> pushMode(STR)
+      TEXT = ( %x61-7A ) -> more
+      CLOSE = %x22 -> popMode
+    }
+    mode RAW {
+      RAW_TEXT = ( ALPHA / DIGIT ) -> channel(HIDDEN)
+    }
+  }
+  piece = NAME / NUMBER / HEXADEC
+  prog = 1*piece EOF
+  entry main: prog
+}

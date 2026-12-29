@@ -43,6 +43,7 @@ module Parsanol
     require "parsanol/atoms/capture"
     require "parsanol/atoms/dynamic"
     require "parsanol/atoms/state"
+    require "parsanol/atoms/tokens"
     require "parsanol/atoms/scope"
     require "parsanol/atoms/infix"
     # Load visitor pattern (must be after all atom classes)
