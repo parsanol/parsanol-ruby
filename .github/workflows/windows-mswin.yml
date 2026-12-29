@@ -1,0 +1,43 @@
+name: windows mswin smoke
+
+# The mswin-4.1 source-gem build (parsanol-ruby#794): setup-ruby's
+# `mswin-4.1` is the Windows-only MSVC build of Ruby 4.1 — no platform gem
+# matches its ABI, so `gem install` builds the Rust extension from source
+# with the MSVC toolchain (x86_64-pc-windows-msvc). The bindgen step of
+# rb-sys parses the installed Ruby headers (ext/parsanol_native/extconf.rb
+# shadows <intrin.h> with the parse-only shim in bindgen_shims/ and steers
+# the mswin clang-cl CC onto rb-sys's cl route).
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mswin:
+    name: mswin-4.1 source build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: mswin-4.1
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the source gem
+        run: |
+          gem build parsanol.gemspec
+          Get-ChildItem parsanol-*.gem
+      - name: Install the source gem (builds the Rust extension on mswin)
+        env:
+          RB_SYS_CARGO_PROFILE: release
+        run: |
+          $gem = (Get-Item ./parsanol-*.gem).FullName
+          gem install $gem --no-document
+      - name: The gem loads and parses through the native engine on mswin
+        run: |
+          ruby -e "require 'parsanol'; g = Parsanol.str('ab') >> Parsanol.str('cd'); r = Parsanol::Native.parse(g, 'abcd'); abort 'parse mismatch: ' + r.inspect unless r.to_s == 'abcd'; puts 'mswin smoke ok'"
+      - name: Two parses in one process exit cleanly (worker teardown)
+        run: |
+          ruby -e "require 'parsanol'; g = Parsanol.str('ab'); Parsanol::Native.parse(g, 'ab'); Parsanol::Native.parse(g, 'ab'); puts 'teardown ok'"
