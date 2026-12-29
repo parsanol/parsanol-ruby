@@ -24,8 +24,9 @@ crate-type = ["cdylib"]
 # On Windows ARM64, we need to build from source since pre-built binaries aren't available
 rb-sys = { version = "0.9.124", features = ["global-allocator"] }
 
-# magnus for Ruby bindings (from crates.io, patched locally for Ruby 4.0 support)
-magnus = { version = "0.9" }
+# magnus for Ruby bindings — 0.9.5 carries the Ruby 4.1 rb_len_t fix for
+# 64-bit Windows (parsanol-ruby#785), so no vendored patch is needed.
+magnus = { version = "0.9.5" }
 
 # Native legacy compatibility and compact recursive parser results.
 # 1.8.27 is the first crate with parsanol::shutdown_parser_worker()
