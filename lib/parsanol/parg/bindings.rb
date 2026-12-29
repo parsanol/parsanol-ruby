@@ -11,79 +11,226 @@ module Parsanol
       # The declared per-target binding artifact (parsanol-ruby#432).
       autoload :Artifact, "parsanol/parg/bindings/artifact"
 
+      # One compiled binding operation (parsanol-rs#1145): the raw binding
+      # record — string keys from the artifact JSON — is compiled once, so
+      # the per-parse apply never calls String#to_sym or re-splits a path.
+      #   capture      the declared capture name, a Symbol
+      #   leaf         the bound map key (the path's tail), a Symbol
+      #   type         the declared cast type
+      #   preprocess   the declared preprocess step name (nil when none)
+      #   steps        the resolved preprocess step list; MISSING_STEPS when
+      #                the name is undeclared (the lazy raise stays lazy)
+      #   capture_name the declared capture value (the loss-error text)
+      #   prefix       the array group's prefix Symbol (nil for scalars)
+      Op = Struct.new(:capture, :leaf, :type, :preprocess, :steps,
+                      :capture_name, :prefix)
+
+      # One `path[]` group: the prefix split out once — a String for the
+      # shape key match, a Symbol for the bound-map key — with its ops in
+      # binding order.
+      ArrayGroup = Struct.new(:prefix, :prefix_sym, :ops)
+
+      # The compiled per-entry binding program: scalar ops in binding order,
+      # array groups in first-appearance order (the old group_by order), and
+      # every op in binding order for the loud-loss check.
+      Plan = Struct.new(:scalars, :groups, :checks)
+
+      # A preprocess name the artifact does not declare: the ArtifactError
+      # stays lazy — raised when a value actually flows through the binding,
+      # as it was before the plan was compiled.
+      MISSING_STEPS = Object.new.freeze
+
       module_function
 
       def apply(artifact, entry, shape)
-        bindings = entry["bindings"] || []
+        bindings = entry["bindings"]
+        return {} if bindings.nil? || bindings.empty?
+
+        plan = binding_plan(artifact, bindings)
         captures = collect_captures(shape)
-        # Snapshot before the assignment pass: reading a missing key off
-        # `captures` inserts it (default-proc hash), which would make the
-        # #413 lost-check below see phantom presence. Presence means a
-        # NON-NIL value somewhere in the tree: a fired-but-empty optional
-        # capture binds null in the parslet shape, and binding nothing for
-        # null is legitimate optionality, not loss (parsanol-ruby#418 —
-        # CIE trailing_lang, JIS reaffirmed).
-        present = captures.keys.select do |key|
-          captures[key].any? { |value| !value.nil? }
-        end
         out = {}
-        scalar, arrays = bindings.partition { |binding| !binding["path"].to_s.include?("[]") }
-        scalar.each do |binding|
-          validate_path!(binding)
-          assign_scalar(out, artifact, binding, captures)
+        plan.scalars.each do |op|
+          values = captures[op.capture]
+          value = values&.first
+          next if value.nil?
+
+          out[op.leaf] = finalize_op(artifact, op, value)
         end
-        arrays.group_by { |binding| binding["path"].split("[]").first }.each do |prefix, group|
-          assign_array(out, artifact, prefix, group, captures, shape)
+        plan.groups.each do |group|
+          assign_group(out, artifact, group, captures, shape)
         end
-        # Every declared capture that the tree carries must reach the
-        # bound map (parsanol-ruby#413): a capture present in the parse
-        # but bound nowhere is silent data loss, the one case the
-        # binding layer's other checks miss. Absence in the TREE is
-        # legitimate optionality and never raises. Delivery is EITHER
-        # the binding's own leaf/prefix reaching the map (the capture
-        # may rename on the way — capture "doc_year" binds under path
-        # "year", parsanol-ruby#434) OR the capture name appearing as a
-        # key anywhere in the map: a `(raw)` binding carries its entire
-        # subtree, so captures nested inside a raw-bound ancestor are
-        # delivered through it (parsanol-ruby#427 — BS 9113
-        # bundled_list).
-        bound_keys = {}
-        walk_keys = lambda do |node|
-          case node
-          when Hash
-            node.each_key { |key| bound_keys[key.to_sym] = true }
-            node.each_value { |value| walk_keys.call(value) }
-          when Array then node.each(&walk_keys)
-          end
-        end
-        walk_keys.call(out)
-        lost = bindings.select do |binding|
-          capture = binding["capture"].to_sym
-          present.include?(capture) && !bound?(out, binding) && !bound_keys.key?(capture)
-        end
-        unless lost.empty?
-          raise BindError,
-                "entry #{entry['name'].inspect}: capture #{lost.map { |b| b['capture'].inspect }.join(', ')} " \
-                "is present in the parse tree but bound nowhere"
-        end
+        check_lost!(entry, plan, out, captures)
         out
       end
 
-      # Did this binding contribute anything to the bound map? Scalars
-      # bind under their leaf key; array groups bind under their prefix.
-      # The leaf is the PATH's tail, so a capture-to-path rename reads
-      # as delivered when its own path landed (parsanol-ruby#434).
-      def bound?(out, binding)
-        path = binding["path"].to_s
-        if path.include?("[]")
-          prefix = path.split("[]").first.to_sym
+      # The compiled plan for one entry's bindings, computed once per
+      # (artifact, bindings) pair (parsanol-rs#1145). It is a pure function
+      # of the binding records and the artifact's preprocess table, so it is
+      # Context information (the Ractor law): it lives in the running
+      # Context's per-artifact state, keyed by artifact identity (a
+      # shareable/frozen artifact never takes an instance-variable write),
+      # and the entry's bindings array identity keys the plan — the
+      # envelope's arrays are stable, crafted per-call entries compile fresh
+      # instead of aliasing another array of equal records.
+      def binding_plan(artifact, bindings)
+        state = Parsanol::Context.current.artifact_state[artifact] ||= {}
+        plans = state[:binding_plans] ||= plan_store
+        plans[bindings] ||= compile_plan(artifact, bindings)
+      end
+
+      # Plan storage keyed by the bindings array's identity. An identity
+      # hash — not ObjectSpace::WeakKeyMap, whose key equality would hash
+      # the whole binding-record list on every lookup.
+      def plan_store
+        {}.compare_by_identity
+      end
+
+      # Compile the entry's binding records into a Plan: one pass over the
+      # raw records — every string-key -> symbol conversion, path split and
+      # preprocess lookup happens here, once.
+      def compile_plan(artifact, bindings)
+        scalars = []
+        groups = []
+        groups_by_prefix = {}
+        checks = []
+        bindings.each do |binding|
+          path = binding["path"].to_s
+          capture_name = binding["capture"]
+          preprocess = binding["preprocess"]
+          steps = preprocess.nil? ? nil : preprocess_steps(artifact, preprocess)
+          if path.include?("[]")
+            prefix = path.split("[]").first
+            group = groups_by_prefix[prefix]
+            unless group
+              group = ArrayGroup.new(prefix, prefix.to_sym, [])
+              groups_by_prefix[prefix] = group
+              groups << group
+            end
+            op = Op.new(capture_name.to_sym, leaf_key(binding), binding["type"],
+                        preprocess, steps, capture_name, group.prefix_sym)
+            group.ops << op
+          else
+            validate_path!(binding)
+            op = Op.new(capture_name.to_sym, path.to_sym, binding["type"],
+                        preprocess, steps, capture_name, nil)
+            scalars << op
+          end
+          checks << op
+        end
+
+        checks.each(&:freeze)
+        groups.each do |group|
+          group.ops.freeze
+          group.freeze
+        end
+        Plan.new(scalars.freeze, groups.freeze, checks.freeze).freeze
+      end
+
+      # The preprocess step list the artifact's envelope declares under
+      # +name+; MISSING_STEPS when the name is undeclared.
+      def preprocess_steps(artifact, name)
+        artifact.envelope["preprocess"].fetch(name, MISSING_STEPS)
+      end
+
+      # One bound value: preprocess (its steps resolved in the plan) then
+      # the type cast. A binding whose preprocess name the artifact does
+      # not declare raises here, when a value actually reaches it — the
+      # pre-plan lazy behaviour.
+      def finalize_op(artifact, operation, value)
+        name = operation.preprocess
+        unless name.nil?
+          steps = operation.steps
+          if steps.equal?(MISSING_STEPS)
+            raise ArtifactError,
+                  "preprocess step #{name.inspect} not declared"
+          end
+
+          # The vocabulary dispatches through the Preprocess registry (its
+          # OCP contract: new ops register there; this apply path never
+          # changes). ruby#487: the inline table_lookup case here shadowed
+          # the registry, so v1.1 ops compiled but raised unknown-op at
+          # first bind — and only in Ruby, diverging from the rs/wasm
+          # executor.
+          steps.each do |step|
+            value = Preprocess.apply(step, value, artifact)
+          end
+        end
+        cast(value, operation.type)
+      end
+
+      # The loud-loss check (parsanol-ruby#413): every declared capture the
+      # tree carries with a NON-NIL value must reach the bound map. Presence
+      # means a non-nil value somewhere in the tree: a fired-but-empty
+      # optional capture binds null in the parslet shape, and binding
+      # nothing for null is legitimate optionality, not loss
+      # (parsanol-ruby#418 — CIE trailing_lang, JIS reaffirmed). Absence in
+      # the TREE is legitimate optionality and never raises. Delivery is
+      # EITHER the binding's own leaf/prefix reaching the map (the capture
+      # may rename on the way — capture "doc_year" binds under path "year",
+      # parsanol-ruby#434) OR the capture name appearing as a key anywhere
+      # in the map: a `(raw)` binding carries its entire subtree, so
+      # captures nested inside a raw-bound ancestor are delivered through
+      # it (parsanol-ruby#427 — BS 9113 bundled_list).
+      #
+      # The map walk is deferred: it is only needed when some binding's own
+      # delivery failed, which the normal path never does.
+      def check_lost!(entry, plan, out, captures)
+        present = {}
+        captures.each do |capture, values|
+          present[capture] = true if values.any? { |value| !value.nil? }
+        end
+        lost = nil
+        plan.checks.each do |op|
+          next unless present[op.capture]
+          next if op_bound?(out, op)
+
+          (lost ||= []) << op
+        end
+        return if lost.nil?
+
+        bound_keys = bound_key_map(out)
+        lost = lost.reject { |op| bound_keys.key?(op.capture) }
+        return if lost.empty?
+
+        raise BindError,
+              "entry #{entry['name'].inspect}: capture " \
+              "#{lost.map { |op| op.capture_name.inspect }.join(', ')} " \
+              "is present in the parse tree but bound nowhere"
+      end
+
+      # Did this op's own binding contribute anything to the bound map?
+      # Scalars bind under their leaf key; array groups bind under their
+      # prefix. The leaf is the PATH's tail, so a capture-to-path rename
+      # reads as delivered when its own path landed (parsanol-ruby#434).
+      def op_bound?(out, operation)
+        prefix = operation.prefix
+        if prefix.nil?
+          out.key?(operation.leaf)
+        else
           rows = out[prefix]
           rows.is_a?(Array) && rows.any? do |row|
-            row.is_a?(Hash) && row.key?(leaf_key(binding))
+            row.is_a?(Hash) && row.key?(operation.leaf)
           end
-        else
-          out.key?(leaf_key(binding))
         end
+      end
+
+      # Every hash key anywhere in the bound map (recursing through hash
+      # values and arrays), interned to a Symbol — the raw-ancestor
+      # coverage surface of the loud-loss check.
+      def bound_key_map(out)
+        keys = {}
+        walk = lambda do |node|
+          case node
+          when Hash
+            node.each do |key, value|
+              keys[key.to_sym] = true
+              walk.call(value)
+            end
+          when Array then node.each(&walk)
+          end
+        end
+        walk.call(out)
+        keys
       end
 
       # Canonical test-value form: one equality surface for capture and
@@ -146,15 +293,22 @@ module Parsanol
         end
       end
 
+      # Breadth-first capture collection: every hash key contributes its
+      # value to that key's ordered list (a key already a Symbol is used
+      # as-is; a string converts once). A missing capture reads as nil —
+      # the map carries no default proc, so lookups never insert.
       def collect_captures(shape)
-        found = Hash.new { |hash, key| hash[key] = [] }
+        found = {}
         queue = [shape]
-        until queue.empty?
-          node = queue.shift
+        index = 0
+        while index < queue.length
+          node = queue[index]
+          index += 1
           case node
           when Hash
             node.each do |key, value|
-              found[key.to_sym] << value
+              key = key.to_sym unless key.is_a?(Symbol)
+              (found[key] ||= []) << value
               queue << value
             end
           when Array then queue.concat(node)
@@ -163,32 +317,25 @@ module Parsanol
         found
       end
 
-      def assign_scalar(out, artifact, binding, captures)
-        value = captures[binding["capture"].to_sym].first
-        return if value.nil?
-
-        out[leaf_key(binding)] = finalize(artifact, binding, value)
-      end
-
-      def assign_array(out, artifact, prefix, group, captures, shape = nil)
-        # Position-aware pairing (parsanol-ruby#381): when the shape
-        # nests the group's instances under the PREFIX KEY, each
-        # instance's subtree owns its captures — pairing by OCCURRENCE
-        # index landed a sparse capture (one that fires in only some
-        # instances) on the wrong instance. Per-instance collection
-        # fixes the pairing and is identical to the old flat pairing
-        # when every instance fires every capture.
-        #
-        # Identification is strictly keyed: the bare top array of a
-        # repetition-root entry is NOT claimed as instances
-        # (parsanol-ruby#408/#412 — that fallback claimed per-token rule
-        # siblings as group instances, splitting paired captures into
-        # single-field rows and sprouting phantom rows for unrelated
-        # siblings). A capture outside a keyed instance array keeps the
-        # legacy occurrence pairing. Phantom rows materialize as {}
-        # (the #408 contract: the engines agree by always emitting the
-        # row; the contracted phantom representation is {} , never nil).
-        instances = shape && group_instances(shape, prefix)
+      # Apply one compiled array group: position-aware pairing
+      # (parsanol-ruby#381) when the shape nests the group's instances
+      # under the PREFIX KEY, each instance's subtree owning its captures
+      # — pairing by OCCURRENCE index landed a sparse capture (one that
+      # fires in only some instances) on the wrong instance. Per-instance
+      # collection fixes the pairing and is identical to the old flat
+      # pairing when every instance fires every capture.
+      #
+      # Identification is strictly keyed: the bare top array of a
+      # repetition-root entry is NOT claimed as instances
+      # (parsanol-ruby#408/#412 — that fallback claimed per-token rule
+      # siblings as group instances, splitting paired captures into
+      # single-field rows and sprouting phantom rows for unrelated
+      # siblings). A capture outside a keyed instance array keeps the
+      # legacy occurrence pairing. Phantom rows materialize as {}
+      # (the #408 contract: the engines agree by always emitting the
+      # row; the contracted phantom representation is {} , never nil).
+      def assign_group(out, artifact, group, captures, shape)
+        instances = shape && group_instances(shape, group.prefix, group.prefix_sym)
         if instances
           # parsanol-rs#370: a repetition that fired zero iterations
           # binds no key — the recorded native expectations and the
@@ -199,31 +346,37 @@ module Parsanol
           instances.each do |instance|
             found = collect_captures(instance)
             element = {}
-            group.each do |binding|
-              value = found[binding["capture"].to_sym].first
+            group.ops.each do |op|
+              values = found[op.capture]
+              value = values&.first
               next if value.nil?
 
-              element[leaf_key(binding)] = finalize(artifact, binding, value)
+              element[op.leaf] = finalize_op(artifact, op, value)
             end
             list << element
           end
-          out[prefix.to_sym] = list
+          out[group.prefix_sym] = list
           return
         end
 
-        count = group.map { |binding| captures[binding["capture"].to_sym].length }.max || 0
+        count = 0
+        group.ops.each do |op|
+          values = captures[op.capture]
+          count = values.length if values && values.length > count
+        end
         return if count.zero?
 
         # Field names are symbols everywhere else (scalar bindings, element
         # fields); the array prefix must match or `example` lookups miss it.
-        list = (out[prefix.to_sym] ||= [])
+        list = (out[group.prefix_sym] ||= [])
         count.times do |index|
           element = {}
-          group.each do |binding|
-            value = captures[binding["capture"].to_sym][index]
+          group.ops.each do |op|
+            values = captures[op.capture]
+            value = values && values[index]
             next if value.nil?
 
-            element[leaf_key(binding)] = finalize(artifact, binding, value)
+            element[op.leaf] = finalize_op(artifact, op, value)
           end
           list << element
         end
@@ -234,15 +387,23 @@ module Parsanol
       # is deliberately NO fallback for a repetition-root entry — a bare
       # top array cannot be told apart from per-token rule siblings
       # (#408/#412), so claiming it is magic; those shapes pair by
-      # occurrence instead.
-      def group_instances(shape, prefix)
+      # occurrence instead. +prefix_sym+ is the compiled form of
+      # +prefix.to_sym+ (the symbol-key fast path).
+      def group_instances(shape, prefix, prefix_sym = nil)
         queue = [shape]
-        until queue.empty?
-          node = queue.shift
+        index = 0
+        while index < queue.length
+          node = queue[index]
+          index += 1
           case node
           when Hash
             node.each do |key, value|
-              return value if key.to_s == prefix && value.is_a?(Array)
+              match = if prefix_sym && key.is_a?(Symbol)
+                        key.equal?(prefix_sym)
+                      else
+                        key.to_s == prefix
+                      end
+              return value if match && value.is_a?(Array)
 
               queue << value if value.is_a?(Hash) || value.is_a?(Array)
             end
@@ -265,29 +426,6 @@ module Parsanol
         path = binding["path"].to_s
         leaf = path.include?("[]") ? path.split("].").last : path
         leaf.to_sym
-      end
-
-      def finalize(artifact, binding, value)
-        cast(preprocess(artifact, binding, value), binding["type"])
-      end
-
-      def preprocess(artifact, binding, value)
-        return value if binding["preprocess"].nil?
-
-        steps = artifact.envelope["preprocess"].fetch(binding["preprocess"]) do
-          raise ArtifactError,
-                "preprocess step #{binding['preprocess'].inspect} not declared"
-        end
-        # The vocabulary dispatches through the Preprocess registry (its
-        # OCP contract: new ops register there; this apply path never
-        # changes). ruby#487: the inline table_lookup case here shadowed
-        # the registry, so v1.1 ops compiled but raised unknown-op at
-        # first bind — and only in Ruby, diverging from the rs/wasm
-        # executor.
-        steps.each do |step|
-          value = Preprocess.apply(step, value, artifact)
-        end
-        value
       end
 
       def cast(value, type)
@@ -353,7 +491,7 @@ module Parsanol
       # (Parsanol::Slice, native wire objects) and scalars render as
       # their text, hashes as string-keyed plain hashes, arrays
       # recurse. Nil passes through (absent captures stay absent —
-      # assign_scalar/assign_array skip them upstream).
+      # bindings skip them upstream).
       def plain(value)
         case value
         when nil then nil
