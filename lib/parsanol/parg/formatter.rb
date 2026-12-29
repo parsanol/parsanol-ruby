@@ -25,7 +25,7 @@ module Parsanol
     # An unparseable file raises the parser's error — never a partial
     # reformat.
     module Formatter
-      SECTION_KEYWORDS = %w[entry test bindings preprocess derive tables].freeze
+      SECTION_KEYWORDS = %w[entry test bindings preprocess derive tables tokens].freeze
       STATEMENT_KEYWORDS = (%w[resync] + SECTION_KEYWORDS).freeze
       LAYOUT = %i[newline ws comment doc].freeze
       INLINE_COMMENT = %i[comment doc].freeze
@@ -191,7 +191,7 @@ module Parsanol
         case head&.type
         when nil then :comment
         when :ident
-          return head.value.to_sym if %w[grammar use entry test bindings preprocess derive resync tables].include?(head.value)
+          return head.value.to_sym if %w[grammar use entry test bindings preprocess derive resync tables tokens].include?(head.value)
 
           :rule
         else
@@ -227,8 +227,54 @@ module Parsanol
         when :rule, :resync then render_rule(tokens, depth)
         when :bindings, :preprocess then render_rows(tokens, depth, aligned: true)
         when :test then render_rows(tokens, depth, aligned: false)
+        when :tokens then render_tokens(tokens, depth)
         else render_inline(tokens)
         end
+      end
+
+      # The `tokens { ... }` block (rs#1105): token rules are line-
+      # oriented (a newline terminates a rule body), so rows keep their
+      # boundaries; nested `mode NAME { ... }` blocks indent one level
+      # deeper. The block's braces drive the nesting like a rule's.
+      def render_tokens(tokens, depth)
+        rows = [[]]
+        tokens.each do |token|
+          if token.type == :newline
+            rows << []
+          else
+            rows.last << token
+          end
+        end
+        level = 0
+        entries = []
+        rows.each do |row|
+          row = row.reject { |token| token.type == :ws }
+          next if row.empty?
+
+          comments = row.take_while { |token| INLINE_COMMENT.include?(token.type) }
+          rest = row.drop(comments.length)
+          trailing = rest.select { |token| INLINE_COMMENT.include?(token.type) }
+          body = rest - trailing
+          comments.each { |token| entries << [level, token.value.rstrip] }
+          next if body.empty?
+
+          if body.length == 1 && body.first.type == :punct && body.first.value == "}"
+            level -= 1
+            entries << [level, "}"]
+          else
+            text = render_inline(body)
+            text = "#{text}  #{trailing.map { |t| t.value.rstrip }.join('  ')}" unless trailing.empty?
+            entries << [level, text]
+            level += body.count { |t| t.type == :punct && t.value == "{" } -
+              body.count { |t| t.type == :punct && t.value == "}" }
+          end
+        end
+        first, *rest = entries
+        return "" if first.nil?
+
+        # The first row's indent is render_segments' (it prefixes the
+        # statement's own indent); every later row carries its own.
+        (first[1].to_s + rest.map { |lvl, text| "\n#{INDENT * (depth + [lvl, 0].max)}#{text}" }.join)
       end
 
       # One rule-pattern token walk: braces drive the nesting, the

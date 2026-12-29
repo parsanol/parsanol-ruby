@@ -169,6 +169,12 @@ module Parsanol
         serialize_state_map_eq(atom)
       when Parsanol::Atoms::StateSeed
         serialize_state_seed(atom)
+      when Parsanol::Atoms::Token
+        # rs#1105: the parser-side token reference.
+        { "Token" => { "name" => atom.name } }
+      when Parsanol::Atoms::Tokens
+        # rs#1105: the lexer token layer wrapper (entry root).
+        serialize_tokens(atom)
       when Parsanol::Atoms::CustomRef
         serialize_custom_ref(atom)
       when Parsanol::Atoms::Dynamic
@@ -501,6 +507,50 @@ module Parsanol
           "atom" => serialize_atom(atom.atom),
         },
       }
+    end
+
+    # The lexer token layer wrapper (rs#1105): the entry root's atom
+    # first (the Rust frontend's walk order), then every token rule's
+    # body in mode declaration order, then the wrapper itself. The modes
+    # map is keyed in sorted order, mirroring the Rust BTreeMap.
+    def serialize_tokens(atom)
+      inner = serialize_atom(atom.atom)
+      layer = atom.layer
+      entries = layer.modes.map do |mode|
+        rules = mode.rules.map do |rule|
+          {
+            "name" => rule.name,
+            "atom" => serialize_atom(rule.atom),
+            "commands" => rule.commands.map { |command| serialize_token_command(command) },
+          }
+        end
+        [mode.name, rules]
+      end
+      modes = entries.sort_by { |name, _| name }.to_h
+      {
+        "Tokens" => {
+          "layer" => { "default_mode" => layer.default_mode, "modes" => modes },
+          "atom" => inner,
+        },
+      }
+    end
+
+    # ANTLR lexer commands serialize by shape: unit variants are bare
+    # tags, tuple variants are externally-tagged objects (serde's
+    # default enum representation).
+    def serialize_token_command(command)
+      case command.kind
+      when :skip then "Skip"
+      when :more then "More"
+      when :pop_mode then "PopMode"
+      when :type then { "Type" => command.arg }
+      when :channel then { "Channel" => command.arg }
+      when :mode then { "Mode" => command.arg }
+      when :push_mode then { "PushMode" => command.arg }
+      else
+        raise Parsanol::Native::UnsupportedGrammar,
+              "unknown lexer command #{command.kind.inspect}"
+      end
     end
 
     def serialize_custom_ref(atom)

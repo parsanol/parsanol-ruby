@@ -22,6 +22,10 @@ module Parsanol
       EPS = :eps
       ANY = :any
 
+      # The lexer commands that name a target mode (`tokens` block,
+      # rs#1105): their target must be a declared mode at compile time.
+      TOKEN_MODE_SWITCH_COMMANDS = %i[mode push_mode].freeze
+
       # The envelope schema version (parsanol-rs#1007): an explicit
       # contract marker beside shape/edition/binding_version. Loaders
       # accept pre-field (legacy) artifacts and reject unknown majors;
@@ -319,6 +323,7 @@ module Parsanol
       def compile(enforce_tests: true)
         validate_portable!
         StateSchema.new(@document).validate!
+        validate_token_decls!
         inject_core_rules!
         expand_left_recursion!
         # Inline tables are validated even when unreferenced: a malformed
@@ -860,6 +865,139 @@ module Parsanol
         @document.entries.value?(name) || @document.own_entries&.include?(name)
       end
 
+      # ---- the lexer token layer (rs#1105) --------------------------------
+
+      # The token rules by name (nil-free after validation). An empty
+      # `tokens { }` block carries no rule and leaves the grammar
+      # untouched, like the Rust frontend's TokenDeclarations::is_empty.
+      def token_decls?
+        @token_rules_by_name ||= begin
+          index = {}
+          @document.token_modes.each do |mode|
+            mode.rules.each { |rule| index[rule.name] ||= rule }
+          end
+          index
+        end
+        !@token_rules_by_name.empty?
+      end
+
+      def token_rule_exists?(name)
+        token_decls?
+        @token_rules_by_name.key?(name)
+      end
+
+      # Whether `name` is a token type a parser-side reference may name:
+      # a token rule's name or a `type(NAME)` target (#1105).
+      def token_type_exists?(name)
+        token_rule_exists?(name) ||
+          @document.token_modes.any? do |mode|
+            mode.rules.any? do |rule|
+              rule.commands.any? { |command| command.kind == :type && command.arg == name }
+            end
+          end
+      end
+
+      # Whether a parser-side reference to `name` compiles to the Token
+      # atom (#1105): the grammar declares a token layer, `name` is a
+      # token type (or the reserved EOF), and no parser rule owns it.
+      def token_reference?(name)
+        return false unless token_decls?
+        return false if @document.rules.key?(name)
+
+        name == Document::EOF_TOKEN_NAME || token_type_exists?(name)
+      end
+
+      def token_default_mode
+        mode = @document.token_default_mode
+        mode.nil? || mode.empty? ? Document::DEFAULT_TOKEN_MODE : mode
+      end
+
+      # Compile-time validation of the `tokens` block (#1105): a token
+      # name is neither EOF nor a parser rule, is declared in at most one
+      # mode, and every mode(…) / pushMode(…) target is a declared mode.
+      def validate_token_decls!
+        return unless token_decls?
+
+        seen = {}
+        @document.token_modes.each do |mode|
+          mode.rules.each do |rule|
+            validate_token_rule!(rule, seen)
+          end
+        end
+      end
+
+      def validate_token_rule!(rule, seen)
+        if rule.name == Document::EOF_TOKEN_NAME
+          raise CompileError,
+                "token rule name #{Document::EOF_TOKEN_NAME.inspect} is reserved " \
+                "for the end-of-stream token"
+        end
+        if @document.rules.key?(rule.name)
+          raise CompileError,
+                "#{rule.name.inspect} is declared as both a parser rule and a token rule"
+        end
+        if seen.key?(rule.name)
+          raise CompileError, "token rule #{rule.name.inspect} is declared in more than one mode"
+        end
+
+        seen[rule.name] = true
+        rule.commands.each do |command|
+          next unless TOKEN_MODE_SWITCH_COMMANDS.include?(command.kind)
+
+          target = command.arg
+          known = target == token_default_mode ||
+            @document.token_modes.any? { |mode| mode.name == target }
+          next if known
+
+          raise CompileError,
+                "token rule #{rule.name.inspect} switches to undeclared mode #{target.inspect}"
+        end
+      end
+      private :validate_token_rule!
+
+      # A token rule body's atom (#1105): raw — no trivia injection, no
+      # edition-2 wrap. A reference inside the body resolves to another
+      # token rule's body (a fragment), never a parser rule.
+      def token_atom_for(name)
+        @token_atom_cache ||= {}
+        return @token_atom_cache[name] if @token_atom_cache.key?(name)
+
+        token_decls?
+        rule = @token_rules_by_name[name]
+        raise CompileError, "unknown token rule #{name.inspect}" unless rule
+
+        @token_building ||= []
+        raise CompileError, "left recursion detected: #{name.inspect}" if @token_building.include?(name)
+
+        @token_building.push(name)
+        previous = @building_token_body
+        @building_token_body = true
+        begin
+          atom = build_atom(rule.node)
+        ensure
+          @building_token_body = previous
+          @token_building.pop
+        end
+        @token_atom_cache[name] = atom
+        atom
+      end
+
+      # The compiled token layer (#1105): modes in declaration order; the
+      # serializer walks each rule body into the grammar's atom table.
+      def token_layer
+        @token_layer ||= begin
+          modes = @document.token_modes.filter_map do |mode|
+            next if mode.rules.empty?
+
+            rules = mode.rules.map do |rule|
+              Atoms::Tokens::Rule.new(rule.name, token_atom_for(rule.name), rule.commands)
+            end
+            Atoms::Tokens::Mode.new(mode.name, rules)
+          end
+          Atoms::Tokens::Layer.new(token_default_mode, modes)
+        end
+      end
+
       # The skip declaration's rule references (and their transitive
       # rule references) build without injection: the skip atom must
       # not contain itself.
@@ -1075,6 +1213,10 @@ module Parsanol
         when :ref
           name = node.a
           return false if visiting[name]
+          # A parser-side token reference (rs#1105) names no rule body:
+          # the node-level analysis treats it as non-nullable (the Rust
+          # frontend's node_first_epsp finds no rule → false).
+          return false if token_reference?(name)
 
           body = fetch_rule(name)
           return false if body.nil?
@@ -1641,9 +1783,24 @@ module Parsanol
           @dynamic = true
           build_switch_atom(node)
         when :ref
-          if @document.customs.key?(node.a)
+          if @building_token_body
+            # Inside a token rule body a reference names another token
+            # rule (a fragment or an inlined rule) — a parser rule is
+            # not in scope (rs#1105).
+            if token_rule_exists?(node.a)
+              build_entity(node.a) { token_atom_for(node.a) }
+            elsif BUILTIN_CLASSES.key?(node.a)
+              Atoms::Re.new(class_pattern(BUILTIN_CLASSES[node.a]))
+            else
+              raise CompileError, "unknown token rule #{node.a.inspect}"
+            end
+          elsif @document.customs.key?(node.a)
             @dynamic = true
             resolve_custom(node.a)
+          elsif token_reference?(node.a)
+            # A parser-side reference to a token rule — or the reserved
+            # EOF — compiles to the Token atom (#1105).
+            Atoms::Token.new(node.a)
           elsif !@document.rules.key?(node.a) && BUILTIN_CLASSES.key?(node.a)
             # QoL: character-class shorthands (ABNF core rules) — usable
             # unless the grammar defines its own rule of the same name.
@@ -2005,6 +2162,10 @@ module Parsanol
         return path[(path.index(name))..] if path.include?(name)
         return nil if visiting[name] == :done
 
+        # A parser-side token reference (rs#1105) names no rule body:
+        # it cannot anchor a left-recursive cycle.
+        return nil if token_reference?(name)
+
         visiting[name] = :active
         leftmost_refs(fetch_rule(name)).each do |dep|
           cycle = find_left_cycle_from(dep, path + [name], visiting)
@@ -2087,6 +2248,11 @@ module Parsanol
         when :ref
           if @ref_stack.include?(node.a)
             Set.new([ANY, EPS])
+          elsif token_reference?(node.a)
+            # A token reference's first set is not statically known
+            # (rs#1105): ANY, non-nullable (the Rust frontend's
+            # first_set ref fallback).
+            Set.new([ANY])
           else
             @ref_stack << node.a
             begin
@@ -2255,19 +2421,27 @@ module Parsanol
       # The atom a parse of `rule` starts from: the compiled rule body,
       # wrapped in a StateSeed when the grammar declares slot defaults
       # (#644) so every parse installs the declared initial values in
-      # its fresh capture store. Both the wire entry grammar and the
-      # Ruby interpreter read this same root.
+      # its fresh capture store, and in a Tokens wrapper when the grammar
+      # declares a lexer token layer (#1105, outermost — the layer
+      # installs before the entry root runs). Both the wire entry grammar
+      # and the Ruby interpreter read this same root.
       def entry_root_atom(rule)
         root = atom_for(rule)
-        return root if @document.state_defaults.empty?
+        defaults = @document.state_defaults
+        return root if defaults.empty? && !token_decls?
 
-        @dynamic = true
         @entry_roots ||= {}
         @entry_roots[rule] ||= begin
-          defaults = @document.state_defaults.each_with_object({}) do |(slot, value), acc|
-            acc[slot.to_sym] = value
+          wrapped = root
+          unless defaults.empty?
+            @dynamic = true
+            seed = defaults.each_with_object({}) do |(slot, value), acc|
+              acc[slot.to_sym] = value
+            end
+            wrapped = Atoms::StateSeed.new(wrapped, seed)
           end
-          Atoms::StateSeed.new(root, defaults)
+          wrapped = Atoms::Tokens.new(wrapped, token_layer) if token_decls?
+          wrapped
         end
       end
       public :entry_root_atom

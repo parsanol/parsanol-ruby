@@ -20,8 +20,28 @@ module Parsanol
 
       Test = Struct.new(:entry, :kind, :input, :expect)
 
+      # The lexer token layer's declarations (rs#1105): one `tokens { … }`
+      # block's token rules per mode. Mirrors the Rust frontend's
+      # TokenDeclarations / TokenModeDecl / TokenRuleDecl.
+      #
+      # TokenCommand#kind is one of :skip, :more, :pop_mode, :type,
+      # :channel, :mode, :push_mode; #arg carries the command's argument
+      # (nil for the argument-less commands).
+      TokenCommand = Struct.new(:kind, :arg)
+      TokenRule = Struct.new(:name, :node, :commands)
+      TokenMode = Struct.new(:name, :rules)
+
+      # ANTLR's default lexer mode and the reserved end-of-stream token
+      # name (rs#1105): a token rule may not carry EOF.
+      DEFAULT_TOKEN_MODE = "DEFAULT_MODE"
+      EOF_TOKEN_NAME = "EOF"
+
       attr_accessor :grammar_name, :version, :edition, :source, :uses, :skip_declaration, :skip_source,
-                    :atomic_rules, :skip_capture_key, :brace_rules, :glue_rules
+                    :atomic_rules, :skip_capture_key, :brace_rules, :glue_rules,
+                    :token_default_mode
+      # The declared lexer token layer: modes in declaration order, each
+      # with its token rules (name, body node, lexer commands).
+      attr_reader :token_modes
       # Provenance of package-aware imports (parsanol-ruby#649): one
       # record per resolved `use` edge when an ImportMap is active.
       attr_accessor :import_provenance
@@ -89,6 +109,8 @@ module Parsanol
         @states = {}
         @tables = {}
         @state_defaults = {}
+        @token_default_mode = nil
+        @token_modes = []
         @node_offsets = {}.compare_by_identity
         @switch_arm_offsets = {}.compare_by_identity
         # Rules declared `atomic <name> = ...`: skip-trivia injection is

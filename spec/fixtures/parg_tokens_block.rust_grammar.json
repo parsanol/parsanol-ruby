@@ -1,0 +1,316 @@
+{
+ "atoms": [
+  {
+   "Entity": {
+    "atom": 4
+   }
+  },
+  {
+   "Token": {
+    "name": "NAME"
+   }
+  },
+  {
+   "Token": {
+    "name": "NUMBER"
+   }
+  },
+  {
+   "Token": {
+    "name": "HEXADEC"
+   }
+  },
+  {
+   "Alternative": {
+    "atoms": [
+     1,
+     2,
+     3
+    ]
+   }
+  },
+  {
+   "Named": {
+    "name": "piece",
+    "atom": 0
+   }
+  },
+  {
+   "Repetition": {
+    "atom": 5,
+    "min": 1,
+    "max": null,
+    "tag": "Repetition"
+   }
+  },
+  {
+   "Token": {
+    "name": "EOF"
+   }
+  },
+  {
+   "Sequence": {
+    "atoms": [
+     6,
+     7
+    ]
+   }
+  },
+  {
+   "Re": {
+    "pattern": "[ ]"
+   }
+  },
+  {
+   "Re": {
+    "pattern": "[\\x09]"
+   }
+  },
+  {
+   "Re": {
+    "pattern": "[\\x0a]"
+   }
+  },
+  {
+   "Alternative": {
+    "atoms": [
+     9,
+     10,
+     11
+    ]
+   }
+  },
+  {
+   "Repetition": {
+    "atom": 12,
+    "min": 1,
+    "max": null,
+    "tag": "Repetition"
+   }
+  },
+  {
+   "Str": {
+    "pattern": "/"
+   }
+  },
+  {
+   "Str": {
+    "pattern": "/"
+   }
+  },
+  {
+   "Re": {
+    "pattern": "[\\x20-\\x7e]"
+   }
+  },
+  {
+   "Repetition": {
+    "atom": 16,
+    "min": 0,
+    "max": null,
+    "tag": "Repetition"
+   }
+  },
+  {
+   "Sequence": {
+    "atoms": [
+     14,
+     15,
+     17
+    ]
+   }
+  },
+  {
+   "Re": {
+    "pattern": "[\\x41-\\x5a]"
+   }
+  },
+  {
+   "Entity": {
+    "atom": 19
+   }
+  },
+  {
+   "Entity": {
+    "atom": 19
+   }
+  },
+  {
+   "Re": {
+    "pattern": "[\\x30-\\x39]"
+   }
+  },
+  {
+   "Alternative": {
+    "atoms": [
+     21,
+     22
+    ]
+   }
+  },
+  {
+   "Repetition": {
+    "atom": 23,
+    "min": 0,
+    "max": null,
+    "tag": "Repetition"
+   }
+  },
+  {
+   "Sequence": {
+    "atoms": [
+     20,
+     24
+    ]
+   }
+  },
+  {
+   "Re": {
+    "pattern": "[\\x30-\\x39]"
+   }
+  },
+  {
+   "Re": {
+    "pattern": "[\\x30-\\x39]"
+   }
+  },
+  {
+   "Re": {
+    "pattern": "[\\x41-\\x46]"
+   }
+  },
+  {
+   "Re": {
+    "pattern": "[\"]"
+   }
+  },
+  {
+   "Re": {
+    "pattern": "[\\x61-\\x7a]"
+   }
+  },
+  {
+   "Re": {
+    "pattern": "[\"]"
+   }
+  },
+  {
+   "Re": {
+    "pattern": "[\\x41-\\x5a\\x61-\\x7a]"
+   }
+  },
+  {
+   "Re": {
+    "pattern": "[\\x30-\\x39]"
+   }
+  },
+  {
+   "Alternative": {
+    "atoms": [
+     32,
+     33
+    ]
+   }
+  },
+  {
+   "Tokens": {
+    "layer": {
+     "default_mode": "DEFAULT_MODE",
+     "modes": {
+      "DEFAULT_MODE": [
+       {
+        "name": "WS",
+        "atom": 13,
+        "commands": [
+         "Skip"
+        ]
+       },
+       {
+        "name": "COMMENT",
+        "atom": 18,
+        "commands": [
+         {
+          "Channel": "HIDDEN"
+         }
+        ]
+       },
+       {
+        "name": "LETTER",
+        "atom": 19,
+        "commands": []
+       },
+       {
+        "name": "NAME",
+        "atom": 25,
+        "commands": []
+       },
+       {
+        "name": "NUM",
+        "atom": 26,
+        "commands": [
+         {
+          "Type": "NUMBER"
+         }
+        ]
+       },
+       {
+        "name": "HEX",
+        "atom": 27,
+        "commands": [
+         "More"
+        ]
+       },
+       {
+        "name": "HEX_END",
+        "atom": 28,
+        "commands": [
+         {
+          "Type": "HEXADEC"
+         }
+        ]
+       }
+      ],
+      "RAW": [
+       {
+        "name": "RAW_TEXT",
+        "atom": 34,
+        "commands": [
+         {
+          "Channel": "HIDDEN"
+         }
+        ]
+       }
+      ],
+      "STR": [
+       {
+        "name": "OPEN",
+        "atom": 29,
+        "commands": [
+         {
+          "PushMode": "STR"
+         }
+        ]
+       },
+       {
+        "name": "TEXT",
+        "atom": 30,
+        "commands": [
+         "More"
+        ]
+       },
+       {
+        "name": "CLOSE",
+        "atom": 31,
+        "commands": [
+         "PopMode"
+        ]
+       }
+      ]
+     }
+    },
+    "atom": 8
+   }
+  }
+ ],
+ "root": 35
+}

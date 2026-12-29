@@ -17,6 +17,7 @@ module Parsanol
       DERIVE_LINE = /\Aderive\s+(\w+)\s+"((?:[^"\\]|\\.)*)"/
       TEST_SECTION = /\Atest\s*\{/
       TABLES_SECTION = /\Atables\s*\{/
+      TOKENS_SECTION = /\Atokens\s*\{/
       RULE_LINE = /\A([a-z_][a-z0-9_]*)\s*=\s*/
       ENTRY_LINE = /\Aentry\s+(\w+)\s*:\s*(\w+)/
       USE_LINE = /\Ause\s+(\w+)/
@@ -104,6 +105,9 @@ module Parsanol
         when "tables"
           merge_tables(document,
                        "#{state[:section_opener]}\n#{state[:section_lines].join}}\n")
+        when "tokens"
+          merge_tokens(document,
+                       "#{state[:section_opener]}\n#{state[:section_lines].join}}\n")
         else
           close_section(document, section, state[:section_name],
                         state[:section_lines])
@@ -163,6 +167,18 @@ module Parsanol
             state[:depth] = depth
           else
             merge_tables(document, line)
+          end
+          doc_comments = []
+        when TOKENS_SECTION
+          depth = brace_delta(line)
+          if depth.positive?
+            state[:section] = "tokens"
+            state[:section_name] = nil
+            state[:section_lines] = []
+            state[:section_opener] = line
+            state[:depth] = depth
+          else
+            merge_tokens(document, line)
           end
           doc_comments = []
         when ENTRY_LINE
@@ -237,6 +253,28 @@ module Parsanol
           end
 
           document.tables[name] = rows
+        end
+      end
+
+      # A collected `tokens { ... }` block (rs#1105) is parsed by the
+      # reference parser on a mini grammar preamble and its token modes
+      # merge into the document's declarations.
+      def merge_tokens(document, text)
+        mini = Parser.new("grammar Mini version \"1\" {\n#{text}}\n").parse
+        document.token_default_mode ||= mini.token_default_mode
+        mini.token_modes.each do |mode|
+          existing = document.token_modes.find { |m| m.name == mode.name }
+          unless existing
+            document.token_modes << mode
+            next
+          end
+          mode.rules.each do |rule|
+            if existing.rules.any? { |r| r.name == rule.name }
+              raise ParseError,
+                    "duplicate token rule #{rule.name.inspect} in mode #{mode.name.inspect}"
+            end
+          end
+          existing.rules.concat(mode.rules)
         end
       end
     end
