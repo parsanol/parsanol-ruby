@@ -64,4 +64,52 @@ RSpec.describe Parsanol::VM::Compiler do
     expect(second["a".ord]).to be(false)
     expect(second["b".ord]).to be(true)
   end
+
+  # parsanol-ruby#783: the analysis is monotone in the depth budget, so
+  # one cached entry per atom answers every deeper query — a shared
+  # grammar graph no longer recomputes the same atom at each depth it
+  # reaches it.
+  it "answers deeper lead-byte queries from one analysis" do
+    leaf = literal("a")
+    compiler = described_class.new
+    expect(compiler).to receive(:compute_first_byte_mask).once.and_call_original
+
+    expect(compiler.first_byte_table(leaf, 0)["a".ord]).to be(true)
+    expect(compiler.first_byte_table(leaf, 5)["a".ord]).to be(true)
+    expect(compiler.first_byte_table(leaf, 10)["a".ord]).to be(true)
+  end
+
+  it "answers deeper nullability queries from one analysis" do
+    leaf = literal("a")
+    compiler = described_class.new
+    expect(compiler).to receive(:compute_nullable).once.and_call_original
+
+    expect(compiler.nullable?(leaf, 0)).to be(false)
+    expect(compiler.nullable?(leaf, 5)).to be(false)
+    expect(compiler.nullable?(leaf, 10)).to be(false)
+  end
+
+  it "probes a shared regex once for its frozen byte table" do
+    atom = Parsanol::Atoms::Re.new("[a-z]")
+    compiler = described_class.new
+    expect(atom.re).to receive(:match?).at_most(128).times.and_call_original
+
+    expect(compiler.first_byte_table(atom)["a".ord]).to be(true)
+    compiler.compile_atom(atom, true)
+    compiler.compile_atom(atom, true)
+
+    table = compiler.ops.find { |op| op[0] == Parsanol::VM::RE }[2]
+    expect(table).to be_frozen
+    expect(table["a".ord]).to be(true)
+  end
+
+  it "compiles a lead-byte table from a bit mask" do
+    a = literal("a")
+    compiler = described_class.new
+    compiler.first_byte_table(Parsanol::Atoms::Alternative.new(a, literal("b")))
+    mask = compiler.first_byte_mask(a)
+
+    expect(mask["a".ord]).to eq(1)
+    expect(mask["b".ord]).to eq(0)
+  end
 end

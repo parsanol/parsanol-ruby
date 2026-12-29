@@ -134,6 +134,12 @@ module Parsanol
     # of growing with every grammar ever parsed.
     PROGRAM_CACHE_LIMIT = 32
 
+    # The envelope's "vm" section version (parsanol-ruby#783): a sealed
+    # artifact carrying its compiled Ruby-VM program. The runtime reads
+    # a section only at this version and only when the envelope's
+    # compiler_version equals Parsanol::VERSION.
+    PROGRAM_SECTION_VERSION = 1
+
     class << self
       # C5 --trace: when set to an IO, every VM dispatch step streams
       # `pc/pos/op` lines there for the duration of a parse. The CLI
@@ -219,6 +225,24 @@ module Parsanol
           return shared
         end
 
+        # Cross-Ractor share (parsanol-ruby#783): a worker Ractor reuses
+        # the MAIN Ractor's compiled program for the same structure
+        # instead of recompiling — the published snapshot is immutable,
+        # shareable data (see {publish_programs!}).
+        if hash_key && (published = published_programs[hash_key])
+          shared, heavy = published
+          hashed[hash_key] = shared
+          vm_caches[:heavy_by_hash][hash_key] = heavy
+          trim_hashed_cache(hashed)
+          if heavy
+            vm_caches[:heavy][root] = true
+            trim_cache(vm_caches[:heavy])
+          end
+          cache[root] = shared
+          trim_cache(cache)
+          return shared
+        end
+
         # A grammar the compiler cannot compile — e.g. one containing a
         # lazily resolved Entity that a select-first literal index would
         # never select — falls back to the interpreter, the source of
@@ -244,6 +268,7 @@ module Parsanol
           hashed[hash_key] = program
           vm_caches[:heavy_by_hash][hash_key] = vm_caches[:last_compile_prone]
           trim_hashed_cache(hashed)
+          publish_programs!
         end
         trim_cache(cache)
         # :fallback = VM-incompatible; :oversize even non-inlined means
@@ -269,6 +294,47 @@ module Parsanol
         caches[:programs_by_hash].clear
         caches[:heavy].clear
         caches[:heavy_by_hash].clear
+        clear_published_programs! if Parsanol::RactorSupport.main_ractor?
+      end
+
+      # An immutable, shareable view of the MAIN Ractor's structure-hash
+      # program table: structure hash => [program, heavy]. Readable from
+      # every Ractor; written only by the main Ractor (a worker may not
+      # write a module ivar). A worker that finds its grammar here
+      # reuses the main Ractor's compiled program instead of compiling
+      # its own copy (parsanol-ruby#783) — the program is deep-frozen
+      # and shareable, so one compile serves every Ractor.
+      EMPTY_PUBLISHED_PROGRAMS = {}.freeze
+
+      def published_programs
+        @published_programs || EMPTY_PUBLISHED_PROGRAMS
+      end
+
+      # Rebuild and publish {#published_programs}. Main Ractor only, as
+      # in Native::Parser.publish_handles!: only the main Ractor's table
+      # is the interning authority.
+      def publish_programs!
+        return unless Parsanol::RactorSupport.main_ractor?
+
+        hashed = vm_caches[:programs_by_hash]
+        heavy = vm_caches[:heavy_by_hash]
+        snapshot = {}
+        hashed.each do |hash_key, program|
+          next unless program.is_a?(Array) && shareable_program?(program)
+
+          snapshot[hash_key] = [program, heavy[hash_key] ? true : false].freeze
+        end
+        @published_programs = Parsanol::RactorSupport.shareable_value(snapshot)
+      rescue StandardError
+        nil
+      end
+
+      def clear_published_programs!
+        @published_programs = EMPTY_PUBLISHED_PROGRAMS
+      end
+
+      def shareable_program?(program)
+        !defined?(::Ractor) || ::Ractor.shareable?(program)
       end
 
       # FIFO eviction past the cache limit.
@@ -295,6 +361,22 @@ module Parsanol
         return program unless program == :oversize
 
         compile_with_inline(atom, false)
+      end
+
+      # Compiles +atom+ and returns [program, backtracking_prone] — the
+      # bake-side entry (ruby#783) that records the heavy-memo seed
+      # beside the program. [nil, false] when the VM cannot compile it
+      # (unsupported atoms / oversize).
+      def compile_with_analysis(atom)
+        vm_caches[:last_compile_prone] = nil
+        program = begin
+          compile(atom)
+        rescue NotImplementedError
+          nil
+        end
+        return [nil, false] unless program.is_a?(Array)
+
+        [program, vm_caches[:last_compile_prone] ? true : false]
       end
 
       def compile_with_inline(atom, inline)
@@ -331,7 +413,15 @@ module Parsanol
           trim_cache(vm_caches[:heavy])
         end
 
-        compiler.to_program
+        program = compiler.to_program
+        return program unless program.is_a?(Array)
+
+        # The compiled program is immutable, shareable data
+        # (parsanol-ruby#783): the main Ractor publishes it for every
+        # Ractor of the process and a worker runs the same object.
+        # Ractor.make_shareable deep-freezes the instruction stream,
+        # its operand arrays and the regex operands.
+        Parsanol::RactorSupport.maybe_shareable(program)
       rescue Compiler::ProgramTooLarge
         # Emission aborted at the cap: discard and let the caller
         # decide (compile retries non-inlined).
@@ -505,6 +595,123 @@ module Parsanol
           value
         end
       end
+
+      # Runs an artifact-carried compiled program (parsanol-ruby#783)
+      # with the same heavy-memo behavior as a compiled one: +program+
+      # is its own identity key in the per-Context heavy table (the
+      # bake-recorded +heavy+ seed restores memoize-from-the-first-parse).
+      def run_stored(program, input, heavy: false)
+        if heavy
+          vm_caches[:heavy][program] = true
+          trim_cache(vm_caches[:heavy])
+        end
+        run_for(program, program, input, true)
+      end
+
+      # Flattens a result value exactly as Atoms::Base#finalize_result
+      # does — the stored-program lane's return shape (ruby#783).
+      def finalize_result(value)
+        Mat.flatten(value)
+      end
+
+      # JSON-safe serialization of a compiled program for a sealed
+      # artifact (parsanol-ruby#783). The stride-4 instruction stream
+      # encodes as a list of instructions with trailing nil operands
+      # dropped; non-JSON operand kinds get a one-key tag object; a
+      # 256-entry boolean lead-byte table compacts to 64 hex digits so
+      # the sealed artifact does not carry 256 JSON booleans per table.
+      def encode_program(program)
+        program.each_slice(4).map { |instruction| encode_instruction(instruction) }
+      end
+
+      def encode_instruction(instruction)
+        encoded = instruction.map { |value| encode_operand(value) }
+        encoded.pop while encoded.size > 1 && encoded.last.nil?
+        encoded
+      end
+
+      def encode_operand(value)
+        case value
+        when Integer, true, false, nil then value
+        when Symbol then { "sym" => value.to_s }
+        when String then { "str" => value }
+        when Regexp then { "re" => [value.source, value.options] }
+        when Array
+          return { "bits" => encode_bits(value) } if bit_table?(value)
+
+          value.map { |item| encode_operand(item) }
+        else
+          raise ArgumentError, "cannot encode VM program operand #{value.class}"
+        end
+      end
+
+      def bit_table?(value)
+        value.size == 256 && value.all? { |v| v.equal?(true) || v.equal?(false) }
+      end
+
+      def encode_bits(table)
+        mask = 0
+        table.each_with_index { |v, b| mask |= (1 << b) if v }
+        mask.to_s(16).rjust(64, "0")
+      end
+
+      # Inverse of encode_program: the flat stride-4 program, deep-frozen
+      # and shareable (see publish_programs!).
+      def decode_program(data)
+        raise ArgumentError, "VM program must be a JSON array" unless data.is_a?(Array)
+
+        flat = []
+        data.each do |instruction|
+          unless instruction.is_a?(Array) && instruction.size.between?(1, 4) &&
+              instruction[0].is_a?(Integer) &&
+              instruction[0].between?(HALT, LAZY_EPOCH_END)
+            raise ArgumentError, "malformed VM program instruction"
+          end
+
+          decoded = instruction.map { |value| decode_operand(value) }
+          decoded << nil while decoded.size < 4
+          flat.concat(decoded)
+        end
+        Parsanol::RactorSupport.shareable_value(flat)
+      end
+
+      def decode_operand(value)
+        case value
+        when Hash then decode_tagged(value)
+        when Array then value.map { |item| decode_operand(item) }
+        else value
+        end
+      end
+
+      def decode_tagged(value)
+        raise ArgumentError, "malformed VM program operand" unless value.size == 1
+
+        key, inner = value.first
+        return inner.to_sym if key == "sym" && inner.is_a?(String)
+        return inner if key == "str" && inner.is_a?(String)
+        return decode_regexp(inner) if key == "re"
+        return decode_bits(inner) if key == "bits"
+
+        raise ArgumentError, "malformed VM program operand"
+      end
+
+      def decode_regexp(data)
+        unless data.is_a?(Array) && data.size == 2 && data[0].is_a?(String) &&
+            data[1].is_a?(Integer)
+          raise ArgumentError, "malformed VM program regexp"
+        end
+
+        Regexp.new(data[0], data[1])
+      end
+
+      def decode_bits(hex)
+        unless hex.is_a?(String) && hex.size == 64 && hex.match?(/\A[0-9a-f]{64}\z/)
+          raise ArgumentError, "malformed VM program byte table"
+        end
+
+        mask = hex.to_i(16)
+        Array.new(256) { |b| mask[b] == 1 }
+      end
     end
 
     module Mat
@@ -527,6 +734,11 @@ module Parsanol
         # live only for this compiler and retain the depth limit's meaning.
         @first_byte_tables = {}.compare_by_identity
         @nullability = {}.compare_by_identity
+        @byte_tables = {}.compare_by_identity
+        # Bumped whenever an analysis consults the depth limit: a result
+        # computed without that happening is budget-independent
+        # ("absolute") and valid at every depth (ruby#783).
+        @cap_epoch = 0
       end
 
       attr_reader :ops, :backtracking_prone
@@ -542,56 +754,87 @@ module Parsanol
       # guard emitted). Conservative in the safe direction only: a guard
       # may allow a branch that then fails normally, never reject one
       # that could match.
-      def pairwise_disjoint?(tables)
-        seen = Array.new(256, false)
-        tables.each do |t|
-          i = 0
-          while i < 256
-            return false if t[i] && seen[i]
+      #
+      # Internally a table is a 256-bit Integer mask (bit b => byte b):
+      # the union across a sequence/alternative is one bitwise OR and the
+      # disjointness test one AND per operand, instead of a 256-step walk
+      # per operand (ruby#783: pairwise_disjoint? and the union loops
+      # became the compile's hot interior once the analysis cache stopped
+      # recomputing).
+      def pairwise_disjoint?(masks)
+        seen = 0
+        masks.each do |mask|
+          return false unless seen.nobits?(mask)
 
-            seen[i] = true if t[i]
-            i += 1
-          end
+          seen |= mask
         end
         true
       end
 
+      # The historical public shape: the 256-entry boolean table (nil =
+      # unconstrained). Compilation itself works on the mask below.
       def first_byte_table(atom, depth = 0)
-        return nil if depth > 10
+        mask = first_byte_mask(atom, depth)
+        return nil if mask.nil?
 
-        cached = (@first_byte_tables[atom] ||= {})
-        return cached[depth] if cached.key?(depth)
-
-        cached[depth] = compute_first_byte_table(atom, depth)&.freeze
+        Array.new(256) { |b| mask[b] == 1 }.freeze
       end
 
-      def compute_first_byte_table(atom, depth)
+      # The lead-byte mask of +atom+ (nil = unconstrained).
+      def first_byte_mask(atom, depth = 0)
+        if depth > 10
+          @cap_epoch += 1
+          return nil
+        end
+
+        # Lead-byte analysis is monotone in the depth budget (10 - depth):
+        # a shallower query sees more levels and may prove a SUPERSET of
+        # the bytes a deeper query proves, and a nil at a shallower query
+        # forces nil at every deeper one. One entry per atom — the
+        # smallest depth (largest budget) computed so far — therefore
+        # answers every query at the same or a greater depth: the wider
+        # table is conservative in the safe direction (a guard may allow
+        # a branch that then fails normally, never reject one that could
+        # match). Keying by (atom, depth) instead recomputed the same
+        # atom at every depth a shared grammar graph reached it (ruby#783:
+        # ~8x the distinct atoms on the asciimath artifact).
+        #
+        # A result computed without ever consulting the depth limit is
+        # budget-independent (:absolute) and answers at every depth; any
+        # other result carries the shallowest depth it is valid for.
+        best = @first_byte_tables[atom]
+        if best
+          return best[1] if best[0] == :absolute
+
+          if best[0] <= depth
+            @cap_epoch += 1
+            return best[1]
+          end
+        end
+
+        epoch = @cap_epoch
+        mask = compute_first_byte_mask(atom, depth)
+        @first_byte_tables[atom] = [@cap_epoch == epoch ? :absolute : depth, mask]
+        mask
+      end
+
+      def compute_first_byte_mask(atom, depth)
         case atom
         when Parsanol::Atoms::Str
           b = atom.str.getbyte(0)
           return nil unless b
 
-          t = Array.new(256, false)
-          t[b] = true
-          t
+          1 << b
         when Parsanol::Atoms::Re
-          byte_table(atom.re)
+          byte_mask(atom.re)
         when Parsanol::Atoms::Sequence
-          t = nil
+          t = 0
           nullable_all = true
           atom.parslets.each do |child|
-            ct = first_byte_table(child, depth + 1)
+            ct = first_byte_mask(child, depth + 1)
             return nil if ct.nil?
 
-            if t
-              i = 0
-              while i < 256
-                t[i] ||= ct[i]
-                i += 1
-              end
-            else
-              t = ct.dup
-            end
+            t |= ct
             unless nullable?(child, depth + 1)
               nullable_all = false
               break
@@ -599,36 +842,28 @@ module Parsanol
           end
           nullable_all ? nil : t
         when Parsanol::Atoms::Alternative
-          t = nil
+          t = 0
           atom.alternatives.each do |branch|
-            bt = first_byte_table(branch, depth + 1)
+            bt = first_byte_mask(branch, depth + 1)
             return nil if bt.nil?
 
-            if t
-              i = 0
-              while i < 256
-                t[i] ||= bt[i]
-                i += 1
-              end
-            else
-              t = bt.dup
-            end
+            t |= bt
           end
           t
         when Parsanol::Atoms::Named
-          first_byte_table(atom.parslet, depth + 1)
+          first_byte_mask(atom.parslet, depth + 1)
         when Parsanol::Atoms::Ignored
-          first_byte_table(atom.wrapped_atom, depth + 1)
+          first_byte_mask(atom.wrapped_atom, depth + 1)
         when Parsanol::Atoms::Lookahead
           # Positive: body's lead bytes. Negative: body's lead bytes are
           # a safe superset (a failing !-check just fails the branch
           # normally).
-          first_byte_table(atom.bound_parslet, depth + 1)
+          first_byte_mask(atom.bound_parslet, depth + 1)
         when Parsanol::Atoms::Repetition
           # min 0 can match empty — no byte constraint exists.
           return nil if atom.min.zero?
 
-          first_byte_table(atom.parslet, depth + 1)
+          first_byte_mask(atom.parslet, depth + 1)
         when Parsanol::Atoms::Entity
           inner = begin
             atom.parslet
@@ -637,7 +872,7 @@ module Parsanol
           end
           return nil if inner.nil?
 
-          first_byte_table(inner, depth + 1)
+          first_byte_mask(inner, depth + 1)
         when Parsanol::Atoms::Scope
           inner = begin
             atom.block.call
@@ -646,18 +881,51 @@ module Parsanol
           end
           return nil if inner.nil?
 
-          first_byte_table(inner, depth + 1)
+          first_byte_mask(inner, depth + 1)
         end
       end
 
       # rubocop:disable Lint/DuplicateBranch -- Wrapper branches (Entity/Scope) share body shapes by design
       def nullable?(atom, depth = 0)
-        return false if depth > 10
+        if depth > 10
+          @cap_epoch += 1
+          return false
+        end
 
-        cached = (@nullability[atom] ||= {})
-        return cached[depth] if cached.key?(depth)
+        # Nullability is monotone in the depth budget as well: +true+ at
+        # a budget holds at every larger budget (a shallower query), and
+        # +false+ at a budget holds at every smaller budget (a deeper
+        # query). Each answer therefore keeps its own reuse range — the
+        # deepest depth seen with +true+, the shallowest with +false+ —
+        # instead of re-deriving the same atom at every depth a shared
+        # grammar graph reaches it (ruby#783). As in first_byte_table, a
+        # result that never consulted the depth limit is :absolute and
+        # answers at every depth: entry = [absolute, d_true, d_false].
+        entry = @nullability[atom]
+        if entry
+          return entry[0] unless entry[0].nil?
 
-        cached[depth] = compute_nullable(atom, depth)
+          if entry[1] && depth <= entry[1]
+            @cap_epoch += 1
+            return true
+          end
+          if entry[2] && depth >= entry[2]
+            @cap_epoch += 1
+            return false
+          end
+        end
+
+        epoch = @cap_epoch
+        value = compute_nullable(atom, depth)
+        entry ||= (@nullability[atom] = [nil, nil, nil])
+        if @cap_epoch == epoch
+          entry[0] = value
+        elsif value
+          entry[1] = depth if entry[1].nil? || depth > entry[1]
+        elsif entry[2].nil? || depth < entry[2]
+          entry[2] = depth
+        end
+        value
       end
 
       def compute_nullable(atom, depth)
@@ -740,8 +1008,8 @@ module Parsanol
           # one branch can match any input — dispatch directly to the
           # viable branch (or fail) in one lookup. Shared lead bytes
           # fall back to the plain CHOICE machinery untouched.
-          tables = alts.map { |a| first_byte_table(a) }
-          if tables.all? && pairwise_disjoint?(tables)
+          masks = alts.map { |a| first_byte_mask(a) }
+          if masks.all? && pairwise_disjoint?(masks)
             dispatch_idx = emit(BYTE_DISPATCH, nil, nil, nil)
             starts = []
             # A dispatched branch that matched must not fall through into
@@ -760,15 +1028,13 @@ module Parsanol
               idx += 1
             end
             table = Array.new(256, -1)
-            tables.each_with_index do |t, bi|
+            masks.each_with_index do |mask, bi|
               pc_i = starts[bi]
-              bi2 = bi
-              j = 0
-              while j < 256
-                table[j] = pc_i if t[j]
-                j += 1
+              while mask != 0
+                low = mask & -mask
+                table[low.bit_length - 1] = pc_i
+                mask ^= low
               end
-              bi2
             end
             patch(dispatch_idx, 1, table)
             jumps.each { |j| patch(j, 1, flat(@ops.size)) }
@@ -1111,7 +1377,39 @@ module Parsanol
 
       # 256-entry table: "regex matches a prefix consisting of exactly this
       # ASCII byte" — only when the regex is provably a single-char class.
+      # Memoized per regex object: a Re atom shared across a grammar graph
+      # was probed once per instruction site and per lead-byte analysis
+      # (ruby#783). The table is frozen — it is embedded in instructions
+      # and may be shared.
       def byte_table(re) # rubocop:disable Naming/MethodParameterName
+        entry = byte_table_entry(re)
+        entry && entry[0]
+      end
+
+      # The same table as the bit mask the lead-byte analysis works in.
+      def byte_mask(re) # rubocop:disable Naming/MethodParameterName
+        entry = byte_table_entry(re)
+        entry && entry[1]
+      end
+
+      def byte_table_entry(re) # rubocop:disable Naming/MethodParameterName
+        cached = @byte_tables[re]
+        return cached if cached || @byte_tables.key?(re)
+
+        table = compute_byte_table(re)
+        entry = table.nil? ? nil : [table.freeze, mask_of(table)].freeze
+        @byte_tables[re] = entry
+        entry
+      end
+
+      # Bits set for each true slot of a 256-entry boolean table.
+      def mask_of(table)
+        mask = 0
+        table.each_with_index { |v, b| mask |= (1 << b) if v }
+        mask
+      end
+
+      def compute_byte_table(re) # rubocop:disable Naming/MethodParameterName
         return nil unless SINGLE_CLASS_RE.match?(re.source)
         return nil if re.match?("") # can match empty -> not byte-local
 

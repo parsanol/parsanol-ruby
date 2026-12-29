@@ -356,6 +356,14 @@ module Parsanol
 
           Native.parse_reference(root_atom(entry_name), input)
         when :ruby
+          # The stored VM-program fast path (ruby#783): a sealed
+          # artifact whose carried program proves to be this release's
+          # compilation of the stored grammar runs it instead of
+          # recompiling the PARG source. A miss/failure falls through to
+          # the atom lane unchanged.
+          stored = parse_stored_vm(entry_name, input)
+          return stored unless stored.equal?(NOT_STORED)
+
           # Deepest-failure reporting parity with the native engine: the
           # default Tree reporter keeps the most recent (root) failure,
           # which reports position 1:1 for grammars with entry wrappers.
@@ -1074,6 +1082,98 @@ module Parsanol
         @envelope.fetch("source", "").gsub(NON_CODE, " ").match?(/\buse\b/)
       rescue StandardError
         true
+      end
+
+      # The :ruby lane's stored-program fast path (parsanol-ruby#783).
+      # A sealed artifact baked with the VM program (vm_program: true)
+      # carries the compiled instruction stream of every entry; when the
+      # runtime can prove the record is its own compilation of the
+      # stored grammar the :ruby lane runs it directly — no PARG source
+      # reparse, no atom rebuild, no VM compile.
+
+      # The stored [program, heavy] pair for +entry_name+, or nil when
+      # the envelope carries none this runtime can trust. Trust needs
+      # what the native stored-grammar lane needs — the same compiler
+      # release baked it (compiler_version) and the rebuild reads
+      # nothing outside the envelope (no lookup tables, no `use`
+      # imports, no custom or runtime-state atoms, no dynamic grammar)
+      # — plus the record's grammar digest still matching the entry's
+      # stored portable grammar JSON, which binds the program to the
+      # stored grammar it was compiled from.
+      def stored_vm_program(entry_name)
+        cache = derived[:stored_vm_programs] ||= {}
+        return cache[entry_name] if cache.key?(entry_name)
+
+        cache[entry_name] = load_stored_vm_program(entry_name)
+      end
+
+      def load_stored_vm_program(entry_name)
+        section = @envelope["vm"]
+        return nil unless stored_vm_usable?(section)
+
+        record = section.fetch("entries", {})[entry_name.to_s]
+        return nil unless record.is_a?(Hash)
+        return nil unless record["grammar_digest"] == stored_grammar_digest(entry_name)
+
+        program = Parsanol::VM.decode_program(record["program"])
+        [program, record["heavy"] == true].freeze
+      rescue StandardError
+        # A malformed record or program is just a miss: the atom lane
+        # compiles from source exactly as before this fast path.
+        nil
+      end
+
+      def stored_vm_usable?(section)
+        section.is_a?(Hash) &&
+          section["version"] == Parsanol::VM::PROGRAM_SECTION_VERSION &&
+          @envelope["compiler_version"] == Parsanol::VERSION &&
+          @envelope.fetch("tables", {}).empty? &&
+          !@envelope["customs"] && !@envelope["host_only"] &&
+          !@envelope["dynamic"] &&
+          !source_uses_imports?
+      end
+
+      # The digest of an entry's stored portable grammar JSON (the same
+      # value the bake recorded beside the VM program).
+      def stored_grammar_digest(entry_name)
+        grammar = entry(entry_name)["grammar"]
+        return nil unless grammar.is_a?(Hash)
+
+        "sha256:#{Digest::SHA256.hexdigest(JSON.generate(grammar))}"
+      end
+
+      # Runs the stored VM program for +entry_name+ (ruby#783). Returns
+      # the flattened parse result, or NOT_STORED when the lane does not
+      # apply (no record, a bail, or a clean non-match — the atom lane
+      # then produces the interpreter's cause tree and diagnostics).
+      def parse_stored_vm(entry_name, input)
+        return NOT_STORED unless input.is_a?(String)
+
+        # A worker Ractor takes the VM path only when the main Ractor
+        # loaded the VM (ruby#729) — the same gate Atoms::Base#parse
+        # uses; a Ruby < 3.4 worker cannot autoload inside its Ractor.
+        vm_ready = Parsanol::RactorSupport.main_ractor? || Parsanol.autoload?(:VM).nil?
+        return NOT_STORED unless vm_ready
+
+        stored = stored_vm_program(entry_name)
+        return NOT_STORED unless stored
+        return NOT_STORED if (derived[:stored_vm_disabled] ||= {})[entry_name]
+
+        program, heavy = stored
+        result = begin
+          Parsanol::VM.run_stored(program, input, heavy: heavy)
+        rescue ArgumentError, TypeError
+          Parsanol::VM::BAIL
+        end
+        if result.equal?(Parsanol::VM::BAIL)
+          # Internal bail: skip the stored lane for this entry in this
+          # Context and let the atom lane serve the grammar.
+          derived[:stored_vm_disabled][entry_name] = true
+          return NOT_STORED
+        end
+        return NOT_STORED unless result.is_a?(Array) && result.first
+
+        Parsanol::VM.finalize_result(result[1])
       end
 
       def compiler

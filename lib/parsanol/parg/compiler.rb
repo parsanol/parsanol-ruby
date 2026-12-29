@@ -52,9 +52,11 @@ module Parsanol
       Result = Struct.new(:atoms, :warnings, :envelope, :lint_meta, :metadata)
 
       def self.compile(document, tables_dir: nil, lint: :inline, portable: false, # rubocop:disable Metrics/ParameterLists -- compile options
-                       metadata: :inline, strip_metadata: false, enforce_tests: true)
+                       metadata: :inline, strip_metadata: false, enforce_tests: true,
+                       vm_program: false)
         new(document, tables_dir, lint: lint, portable: portable,
-                                  metadata: metadata, strip_metadata: strip_metadata)
+                                  metadata: metadata, strip_metadata: strip_metadata,
+                                  vm_program: vm_program)
           .compile(enforce_tests: enforce_tests)
       end
 
@@ -108,7 +110,7 @@ module Parsanol
       # unchanged. Mirrors the cross-engine parity view.
       SEMANTICS_EXCLUDED = %w[checksum byte_checksum compiler_version
                               unicode_tables semantics_hash validated
-                              model_bindings schema_version].freeze
+                              model_bindings schema_version vm].freeze
 
       def self.semantics_hash(envelope)
         payload = envelope.except(*SEMANTICS_EXCLUDED)
@@ -158,7 +160,7 @@ module Parsanol
       attr_reader :document
 
       def initialize(document, tables_dir, bindings: nil, lint: :inline, portable: false, # rubocop:disable Metrics/ParameterLists -- compile options
-                     metadata: :inline, strip_metadata: false)
+                     metadata: :inline, strip_metadata: false, vm_program: false)
         unless LINT_MODES.include?(lint)
           raise ArgumentError, "lint must be one of #{LINT_MODES.inspect} (got #{lint.inspect})"
         end
@@ -183,6 +185,11 @@ module Parsanol
         # compatibility) marks its artifacts `host_only`.
         @portable = portable
         @metadata = metadata
+        # parsanol-ruby#783: also bake the compiled Ruby-VM program
+        # (the envelope's "vm" section) for the :ruby lane's stored
+        # program fast path. Off by default: the section is derived
+        # data, not part of the cross-engine envelope contract.
+        @vm_program = vm_program
         @atom_cache = {}
         @first_cache = {}.compare_by_identity
         @ref_stack = []
@@ -344,6 +351,10 @@ module Parsanol
           "tests_failures" => failures.size,
           "self_test" => enforce_tests && Native.available?,
         }
+        # parsanol-ruby#783: the compiled Ruby-VM program section, only
+        # on request (vm_program: true). Derived data — excluded from
+        # the semantics hash, covered by the canonical checksum.
+        envelope["vm"] = vm_section(envelope) if @vm_program
         if @metadata == :strip
           # parsanol-ruby#640: the runtime artifact ships without the
           # compile-time metadata fields; the checksum is re-derived over
@@ -356,6 +367,49 @@ module Parsanol
         end
 
         Result.new(@atom_cache, @warnings, envelope, lint_meta, metadata_meta)
+      end
+
+      # The envelope's "vm" section (parsanol-ruby#783): the compiled
+      # Ruby-VM program of every entry, with the backtracking-prone
+      # (heavy-memo) seed and the digest of the entry grammar JSON the
+      # program was compiled from. The runtime trusts a record only when
+      # the envelope's compiler_version is its own release and the
+      # digest still matches the stored grammar
+      # (Artifact#stored_vm_program).
+      def vm_section(envelope)
+        records = {}
+        envelope.fetch("entries", {}).each do |name, entry|
+          record = vm_record(entry)
+          records[name.to_s] = record if record
+        end
+        { "version" => Parsanol::VM::PROGRAM_SECTION_VERSION, "entries" => records }
+      end
+
+      def vm_record(entry)
+        grammar = entry["grammar"]
+        return nil unless grammar.is_a?(Hash)
+
+        program, heavy = Parsanol::VM.compile_with_analysis(
+          entry_root_atom(entry.fetch("root")),
+        )
+        return nil unless program
+
+        {
+          "grammar_digest" => vm_grammar_digest(grammar),
+          "heavy" => heavy,
+          "program" => Parsanol::VM.encode_program(program),
+        }
+      rescue StandardError
+        # A grammar the VM cannot compile (unsupported atoms, a shadowed
+        # alternative the VM rejects) simply carries no program: the
+        # :ruby lane compiles from source as before.
+        nil
+      end
+
+      # The digest binding a stored VM program to the stored grammar
+      # (the entry's portable atom JSON).
+      def vm_grammar_digest(grammar)
+        "sha256:#{Digest::SHA256.hexdigest(JSON.generate(grammar))}"
       end
 
       # The envelope-carried lint payload, kept on the Result in both

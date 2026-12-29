@@ -19,7 +19,7 @@ module Parsanol
 
         commands:
           compile <file.parg> [-o out.json] [--bindings TARGET|all] [--lint-sidecar] [--host]
-                                            [--strip-metadata]
+                                            [--strip-metadata] [--vm-program]
                                             compile to an artifact envelope;
                                             portable by default (host-only
                                             custom atoms are rejected with a
@@ -42,7 +42,12 @@ module Parsanol
                                             source, docs, tests) from the
                                             runtime artifact and writes it
                                             (plus lint) to OUT.meta.json
-                                            (parsanol-ruby#640)
+                                            (parsanol-ruby#640);
+                                            --vm-program bakes the compiled
+                                            Ruby-VM program into the
+                                            artifact (the "vm" section) so
+                                            the :ruby lane loads it instead
+                                            of recompiling (parsanol-ruby#783)
           bindings <artifact.json>          dump the embedded rule -> model
                                             binding table as JSON (coradoc#307)
           test    <file.parg|artifact.json> [--suite DIR] [--json]
@@ -127,6 +132,7 @@ module Parsanol
         @host = !!@argv.delete("--host")
         @portable_flag = !!@argv.delete("--portable")
         @strip_metadata = !!@argv.delete("--strip-metadata")
+        @vm_program = !!@argv.delete("--vm-program")
         command = @argv.shift
         case command
         when "compile" then compile
@@ -356,7 +362,8 @@ module Parsanol
         # host-runtime grammar (artifact marked host_only).
         result = compile_source(source, lint: @lint_sidecar ? :omit : :inline,
                                         portable: !@host,
-                                        metadata: @strip_metadata ? :strip : :inline)
+                                        metadata: @strip_metadata ? :strip : :inline,
+                                        vm_program: @vm_program)
         envelope = result.envelope
         if (sidecar = flag_value("--model-bindings"))
           envelope = ModelBindings.embed(envelope, ModelBindings.load(sidecar))
@@ -740,14 +747,16 @@ module Parsanol
       # Local commands (test/parse/doc/export) compile host-capable so a
       # Ruby-host grammar with `custom` atoms still runs; only the
       # artifact bake (`compile`) defaults to portable (parsanol-ruby#647).
-      def compile_source(file, lint: :inline, portable: false, metadata: :inline)
+      def compile_source(file, lint: :inline, portable: false, metadata: :inline,
+                         vm_program: false)
         tables = @tables_dir || default_tables_dir(file)
         document = Parsanol::PARG::Parser.new(PARG.read_utf8(file)).parse
         Parsanol::PARG::Imports.merge!(document, [File.dirname(file)],
                                        map: import_map_for(file))
         Parsanol::PARG::Compiler.compile(document, tables_dir: tables,
                                                    lint: lint, portable: portable,
-                                                   metadata: metadata)
+                                                   metadata: metadata,
+                                                   vm_program: vm_program)
       end
 
       # The lint sidecar beside an artifact: OUT.sub(/\.json\z/, ".meta.json")
