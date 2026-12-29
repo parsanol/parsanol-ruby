@@ -588,6 +588,30 @@ jobs:
           gem install pkg/parsanol-*.gem --verbose
           ruby .github/scripts/test_installed_gem.rb
 
+      # parsanol-ruby#790: the extension's rb_set_end_proc joins the reusable
+      # parser worker before Windows tears the process down. The expressir
+      # probe pattern: parse twice in one process and exit 0, 40 times in a
+      # row (without the end proc an intermittent 0xC0000005 at exit).
+      - name: Teardown probe (Windows Ruby 4.1 parser worker)
+        if: matrix.ruby-version == '4.1'
+        shell: pwsh
+        run: |
+          @'
+          require "parsanol"
+          grammar = Parsanol.str("ab") >> Parsanol.str("cd")
+          result = Parsanol::Native.parse(grammar, "abcd")
+          abort "parse mismatch: #{result.inspect}" unless result.to_s == "abcd"
+          Parsanol::Native.parse(grammar, "abcd")
+          '@ | Set-Content -Path teardown_probe.rb -Encoding utf8
+          for ($i = 1; $i -le 40; $i++) {
+            ruby teardown_probe.rb
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "teardown probe run $i exited $LASTEXITCODE"
+              exit 1
+            }
+          }
+          Write-Host "teardown probe: 40/40 runs exited 0"
+
   # Smoke test Windows ARM64 gem
   smoke-windows-arm:
     name: Smoke test Windows ARM64

@@ -277,12 +277,29 @@ module Parsanol
             end
             attach_function :c_release, :parsanol_c_release,
                             %i[uint64], :void
+            # Optional (parsanol-ruby#790): join the main thread's reusable
+            # parser worker at exit. Absent from cdylibs built before the
+            # symbol.
+            begin
+              attach_function :c_shutdown_parser_worker,
+                              :parsanol_c_shutdown_parser_worker, [], :void
+            rescue FFI::NotFoundError
+              nil
+            end
           end
           # Probe the symbols now so a mismatched library fails loudly
           # at availability time, not at first parse. c_release(0) is a
           # no-op (unknown handle), so the probe has no side effect.
           binding_mod.c_last_error
           binding_mod.c_release(0)
+          # parsanol-ruby#790: the portable parse dispatch runs on a
+          # per-thread Rust worker; on Windows its thread-local destructor
+          # races the DLL unload at teardown (parsanol-rs#1106). A Ruby end
+          # proc joins the main thread's worker while the loader lock is
+          # free — the thread that parses in the gem's smokes.
+          if binding_mod.respond_to?(:c_shutdown_parser_worker)
+            at_exit { binding_mod.c_shutdown_parser_worker }
+          end
           @binding = binding_mod
         end
 
