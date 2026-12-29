@@ -28,7 +28,9 @@ rb-sys = { version = "0.9.124", features = ["global-allocator"] }
 magnus = { version = "0.9" }
 
 # Native legacy compatibility and compact recursive parser results.
-parsanol = { version = "1.5", features = ["ruby"] }
+# 1.8.27 is the first crate with parsanol::shutdown_parser_worker()
+# (parsanol-rs#1108), which the end proc registered in init calls.
+parsanol = { version = "1.8.27", features = ["ruby"] }
 
 # Logging
 log = "0.4"
