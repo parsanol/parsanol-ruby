@@ -534,6 +534,13 @@ module Parsanol
             output << "[:lookbehind, " << atom.count.inspect << ", " << atom.pattern.inspect << ", " << atom.positive.inspect << "]"
           when Parsanol::Atoms::WordBoundary
             output << "[:word_boundary, " << atom.positive.inspect << "]"
+          when Parsanol::Atoms::Token
+            # The PARG lexer token layer (rs#1105): the token type name
+            # and the layer's rules/commands are semantic — two grammars
+            # shaped alike must not share a cached grammar handle.
+            output << "[:token, " << atom.name.to_s.inspect << "]"
+          when Parsanol::Atoms::Tokens
+            append_tokens_structure(atom, visited, output)
           # Capturing trivia must precede its Trivia and Ignored parents.
           when Parsanol::Atoms::TriviaCapture
             output << "[:trivia_capture, " << atom.capturers.to_a.sort.inspect << ", "
@@ -639,6 +646,29 @@ module Parsanol
           else
             output << "[:unknown, " << atom.class.name.inspect << "]"
           end
+        end
+
+        # The Tokens wrapper's structure fingerprint (rs#1105): the default
+        # mode, every mode's rules in declaration order (name, commands,
+        # body atom), and the wrapped entry root, all included so distinct
+        # token layers never share a cached grammar handle or VM program.
+        def append_tokens_structure(atom, visited, output)
+          layer = atom.layer
+          output << "[:tokens, " << layer.default_mode.to_s.inspect << ", ["
+          layer.modes.each_with_index do |mode, mode_index|
+            output << ", " unless mode_index.zero?
+            output << "[" << mode.name.to_s.inspect << ", ["
+            mode.rules.each_with_index do |rule, rule_index|
+              output << ", " unless rule_index.zero?
+              commands = rule.commands.map { |command| [command.kind.to_s, command.arg.to_s] }
+              output << "[" << rule.name.to_s.inspect << ", " << commands.inspect << ", "
+              append_atom_structure(rule.atom, visited, output)
+              output << "]"
+            end
+            output << "]]"
+          end
+          output << "], "
+          append_atom_structure(atom.atom, visited, output) << "]"
         end
       end
     end

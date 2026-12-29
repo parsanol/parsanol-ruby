@@ -340,6 +340,8 @@ module Parsanol
   autoload :Pattern, "parsanol/pattern"
   autoload :Transform, "parsanol/transform"
   autoload :VM, "parsanol/vm"
+  # The PARG lexer token layer's pure-Ruby lexer pass (rs#1105).
+  autoload :TokenTable, "parsanol/token_table"
   autoload :Skip, "parsanol/skip"
   autoload :Parser, "parsanol/parser"
   autoload :ErrorReporter, "parsanol/error_reporter"

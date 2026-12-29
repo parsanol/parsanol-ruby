@@ -395,6 +395,12 @@ module Parsanol
       # @return [Parsanol::Scope] capture variable bindings
       attr_reader :captures
 
+      # The PARG lexer token layer's table for this parse (rs#1105):
+      # built once by the Tokens root wrapper before the entry root runs
+      # and read by every Token atom. nil on grammars without a layer.
+      # @return [Parsanol::TokenTable, nil]
+      attr_accessor :token_table
+
       # Recovery journal (TODO.sota/1): a shared array when this
       # context was created inside a recovery re-parse; nil otherwise.
       attr_accessor :recovery_journal
