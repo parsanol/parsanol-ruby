@@ -1072,11 +1072,14 @@ module Parsanol
           compile_entity(atom, consume_all)
         when Parsanol::Atoms::Lookahead
           compile_lookahead(atom, consume_all)
-        when Parsanol::Atoms::TriviaCapture
-          # Captured trivia records into the context channel at match
-          # time (parsanol-ruby#152); the bytecode program has no
-          # channel, so the interpreter (which does) must own the
-          # grammar. Declining here routes program_for to :fallback.
+        when Parsanol::Atoms::TriviaCapture, Parsanol::Atoms::Tokens,
+             Parsanol::Atoms::Token
+          # Context-channel state the bytecode program has no slot for:
+          # captured trivia records into the context channel at match
+          # time (parsanol-ruby#152), and the PARG lexer token layer
+          # (rs#1105) lexes into the context's TokenTable — the
+          # interpreter owns both grammars. Declining here routes
+          # program_for to :fallback.
           nil
         when Parsanol::Atoms::Ignored
           inner = atom.wrapped_atom
