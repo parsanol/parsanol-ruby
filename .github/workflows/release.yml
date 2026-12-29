@@ -356,9 +356,8 @@ jobs:
 
       # The cross ruby set: 4.1.0 on every platform, mingw-ucrt included.
       # Ruby 4.1 makes rb_len_t 64-bit on 64-bit Windows (NEWS Feature
-      # #22400), where long stays 32-bit; the vendored magnus carries the
-      # rb_len_t fix (ext/vendor/magnus, applied through [patch.crates-io]
-      # in Cargo.toml — ruby#785), so the mingw cross rubies build the 4.1
+      # #22400), where long stays 32-bit; magnus 0.9.5 carries the
+      # rb_len_t fix (ruby#785), so the mingw cross rubies build the 4.1
       # extension too and a Ruby 4.1 install on Windows loads the MRI
       # extension instead of the ffi cdylib tier.
       - name: Name the cross ruby set
@@ -559,7 +558,7 @@ jobs:
   # Smoke test Windows x64 gem
   # Both legs install the gem that publishes. PARSANOL_REQUIRE_NATIVE makes
   # the Ruby 4.1 leg fail unless the MRI extension is the loaded tier: the
-  # 4.1 binary is cross-built through the vendored magnus (ruby#785), and a
+  # 4.1 binary is cross-built with magnus 0.9.5 (ruby#785), and a
   # Ruby 4.1 install falling back to the ffi tier is the ruby#756 failure.
   smoke-windows:
     name: Smoke test Windows x64

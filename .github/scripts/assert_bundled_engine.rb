@@ -16,7 +16,7 @@ ENGINELESS = %w[ruby x64-mingw32].freeze
 # Windows ARM64 has no Ruby 3.2 or 3.3 build: rake-compiler finds no
 # rbconfig for them and builds the extension for 3.4 and up alone. x64
 # Windows builds every Ruby in RUBY_VERSIONS: its 4.1 extension is
-# cross-built through the vendored magnus (the rb_len_t fix, ruby#785).
+# cross-built with magnus 0.9.5 (the rb_len_t fix, ruby#785).
 EXTENSION_VERSIONS = {
   "aarch64-mingw-ucrt" => %w[3.4 4.0 4.1]
 }.freeze
