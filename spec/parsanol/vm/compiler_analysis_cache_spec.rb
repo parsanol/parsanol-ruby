@@ -92,15 +92,17 @@ RSpec.describe Parsanol::VM::Compiler do
   it "probes a shared regex once for its frozen byte table" do
     atom = Parsanol::Atoms::Re.new("[a-z]")
     compiler = described_class.new
-    expect(atom.re).to receive(:match?).at_most(128).times.and_call_original
+    expect(compiler).to receive(:compute_byte_table).once.and_call_original
 
     expect(compiler.first_byte_table(atom)["a".ord]).to be(true)
     compiler.compile_atom(atom, true)
     compiler.compile_atom(atom, true)
 
-    table = compiler.ops.find { |op| op[0] == Parsanol::VM::RE }[2]
-    expect(table).to be_frozen
-    expect(table["a".ord]).to be(true)
+    tables = compiler.ops.select { |op| op[0] == Parsanol::VM::RE }.map { |op| op[2] }
+    expect(tables.size).to eq(2)
+    expect(tables).to all(be_frozen)
+    expect(tables[0]).to be(tables[1])
+    expect(tables[0]["a".ord]).to be(true)
   end
 
   it "compiles a lead-byte table from a bit mask" do
