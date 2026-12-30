@@ -81,6 +81,29 @@ module Parsanol
         Ffi.parse_handle_with_compatibility(handle, input, compatibility, diagnostics_policy)
       end
 
+      # ---- FFI-tier VM session API (parsanol-ruby#809) ----------------
+      #
+      # The MRI extension defines `_vm_session_*` on load (magnus
+      # init.rs); when the prebuilt extension does not load, the ffi
+      # cdylib's additive C ABI backs the same names. The extension's
+      # definitions replace these when it loads.
+
+      def _vm_session_new(grammar_json)
+        Ffi.vm_session_new(grammar_json)
+      end
+
+      def _vm_session_parse(handle, input, edit_offset, old_length, new_length)
+        Ffi.vm_session_parse(handle, input, edit_offset, old_length, new_length)
+      end
+
+      def _vm_session_release(handle)
+        Ffi.vm_session_release(handle)
+      end
+
+      def _vm_session_stats(handle)
+        Ffi.vm_session_stats(handle)
+      end
+
       # Why the MRI extension did not load (a String naming the
       # LoadError), or nil when it loaded (or was never tried). The load
       # probe swallows the error so the ffi tier can take over; this

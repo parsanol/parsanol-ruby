@@ -378,8 +378,27 @@ module Parsanol
           end
           handle_cache.clear
           borrowed_handles.clear
+          release_session_handles!
           publish_handles!
           nil
+        end
+
+        # Release the parse-session handles THIS Ractor opened (VM and
+        # walker incremental sessions). A session is owned by its Ractor
+        # and never borrowed or published across Ractors
+        # (parsanol-ruby#809), so a worker's cleanup cannot touch main's
+        # sessions (ruby#764): the table is this Ractor's Context only.
+        def release_session_handles!
+          sessions = Parsanol::Context.ractor_local.session_handles
+          sessions.each do |handle, kind|
+            case kind
+            when :vm then Native._vm_session_release(handle)
+            when :walker then Native._incremental_release(handle)
+            end
+          rescue StandardError
+            nil
+          end
+          sessions.clear
         end
 
         # Cache sizes, with the Rust-side handle count that matters.
@@ -408,6 +427,19 @@ module Parsanol
         # the same disambiguator the grammar cache uses.
         def public_structure_hash(atom)
           grammar_structure_hash(atom)
+        end
+
+        # Shape a parse-session result to the Parslet-compatible tree
+        # Native.parse returns: the MRI extension's session entries
+        # return the raw Rust AST (AstTransformer flattens it, as for
+        # _parse_handle), while the ffi tier's Ffi.vm_session_parse
+        # already decodes and flattens the C ABI batch.
+        def shape_session_tree(value, input)
+          return value unless extension_loaded?
+
+          Parsanol::Native::BatchDecoder.decode_and_flatten(
+            value, input, Parsanol::Slice
+          )
         end
 
         private

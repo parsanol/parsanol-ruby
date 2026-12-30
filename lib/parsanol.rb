@@ -358,6 +358,7 @@ module Parsanol
   autoload :Parallel, "parsanol/parallel"
   autoload :Expression, "parsanol/expression"
   autoload :IncrementalSession, "parsanol/incremental"
+  autoload :VmSession, "parsanol/vm_session"
   autoload :TreeDiff, "parsanol/tree_diff"
 
   # Prepare the library for work in non-main Ractors, ON THE MAIN

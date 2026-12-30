@@ -115,6 +115,37 @@ the within-session methodology holds.
 | asciichem fixtures | 145 | native (Rust artifact path) | 0.242 ms |
 | EXPRESS giants | 2 | both engines | session 2b, load 10–20, N=10: `:native` 4,104 ms (637 KB) / 13,646 ms (4.2 MB); `:vm` 33,579 ms / 151,272 ms — VM ≈ 8–11x native on these |
 
+### Incremental VM session (parsanol-ruby#809, 2026-12-30)
+
+`Parsanol::IncrementalSession` routing a static-VM grammar through
+`Parsanol::VmSession` (engine `VmSession`, parsanol-rs#1155). Corpus:
+408,261 B `geometric_model_schema.exp`; grammar: expressir's edition-2
+PARG artifact stored grammar (1,356 Call / 621 Return / 679 DfaRun / 1
+ScanUntil). Ruby 4.0.7, parsanol 1.8.37.0 (engine commit `567fd3a8`),
+Apple M-series/macOS 14, shared host: final run load 72.9–78.6; earlier
+1.8.36.0 runs load 33.8–36.2 and 42.2–51.3. The edit inserts a
+`-- comment` line at a middle declaration boundary; parse phases are
+the engine's `last_derive_us` (wall clock, GVL released, excludes Ruby
+object transform), Ruby API rows are process CPU
+(`CLOCK_PROCESS_CPUTIME_ID`), N=5 interleaved A/B. Full receipt:
+`benchmark/sota/results/2026-12-30-incremental-vm-session.md`.
+
+| metric (final run, load 73–79) | median | best-of |
+|---|---:|---:|
+| cold VM full parse phase (engine) | 256.020 ms | 218.516 ms |
+| edit parse phase (engine) | 3.912 ms | 3.778 ms |
+| **edit / full parse phase** | **0.0153 (65.4x)** | **0.0173 (57.8x)** |
+| edit Ruby API | 267.15 ms | 257.00 ms |
+| cold VM full parse Ruby API | 436.02 ms | 427.23 ms |
+| full parse Ruby API (`_parse_handle`, packrat fallback) | 922.33 ms | 896.61 ms |
+
+The two earlier 1.8.36.0 runs measured edit/full parse-phase 0.0202
+(49.5x) by medians at load 34–36 and 0.0212 (47.2x) by best-of at load
+42–51. Acceptance (edit parse phase ≤ 1/10 of full parse): met in every
+run. Tree parity: 4/4 edits byte-identical to a fresh full parse after
+every edit (middle edit: 2,720 memo hits, 379 misses, 101,812 kept,
+1,938 shifted, 7 dropped). Test status: see the receipt.
+
 ## Honest reading (session 2 — all rows, one session)
 
 1. **tree-sitter is ~62x faster than parsanol-native on the large
@@ -180,6 +211,7 @@ the within-session methodology holds.
     benchmark/sota/parslet-harness/run_parslet.rb <corpus> N
     benchmark/sota/ruby-harness/run_ruby.rb <artifact> <corpus> N
     benchmark/sota/ruby-harness/run_ruby_express.rb <corpus> N   # expressir bundle
+    benchmark/sota/ruby-harness/run_vm_session_edit.rb <file.exp> N  # expressir bundle; parsanol-ruby#809
 
 Each harness prints `tool,doc,bytes,iterations,median_ms` CSV lines.
 Ruby harnesses run under `bundle exec`; the Python harnesses need the

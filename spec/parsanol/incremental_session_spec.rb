@@ -27,25 +27,32 @@ describe Parsanol::IncrementalSession do
     skip "native extension not loaded" unless Parsanol::Native::Parser.extension_loaded?
   end
 
-  # A Ruby whose platform gem carries no extension binary (Ruby 4.1
-  # today) runs the engine through the ffi cdylib tier: available? is
-  # true there, but the session doors are the MRI extension's — the
-  # constructor refuses with NativeUnavailable, never NoMethodError on
-  # _incremental_session.
-  it "refuses a session on the ffi tier", :ffi_tier do
+  # The session doors on the ffi tier are the cdylib's additive VM
+  # session entries (parsanol-ruby#809): a cdylib carrying them serves a
+  # static VM grammar; one without them (or absent altogether) refuses
+  # with NativeUnavailable, never NoMethodError.
+  it "serves the VM session on the ffi tier when the cdylib carries the doors", :ffi_tier do
+    supported = Parsanol::Native::Ffi.vm_session_supported?
     result = Fiber.new do
       state = Parsanol::Context.current.availability
       state[:ext_loaded] = false
       state[:available] = true
       begin
-        described_class.new(parser_class.new.root)
-        :opened
+        session = described_class.new(parser_class.new.root)
+        parsed_ok = session.parse(doc) == parser_class.new.parse(doc)
+        vm = session.vm?
+        released = session.release
+        [parsed_ok, vm, released]
       rescue Parsanol::NativeUnavailable
         :refused
       end
     end.resume
 
-    expect(result).to eq(:refused)
+    if supported
+      expect(result).to eq([true, true, true])
+    else
+      expect(result).to eq(:refused)
+    end
   end
 
   it "parses the full document identically to a one-shot native parse" do
