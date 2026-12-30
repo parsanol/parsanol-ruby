@@ -395,6 +395,46 @@ module Parsanol
         REPRESENTATIVE_PAIRS = 3
         MAX_TOKEN_CLASS = 256
         UNWRAP_KINDS = %i[cap ref].freeze
+        GROUP_PAIR_THRESHOLD = 600
+
+        Branch = Struct.new(:literal, :fold, :word, :any,
+                            :first_key, :beh_key, :positions_key, :guard_key,
+                            :category)
+
+        Stat = Struct.new(:total, :small)
+
+        Bucket = Struct.new(:total, :pairs) do
+          def initialize(total = 0, pairs = [])
+            super
+          end
+
+          def add_pairs(new_pairs)
+            return if new_pairs.empty?
+
+            self.pairs = (pairs + new_pairs).sort.first(REPRESENTATIVE_PAIRS)
+          end
+        end
+
+        class PairCounter
+          attr_reader :products, :escape_counts
+
+          def initialize
+            @buckets = { unknown: Bucket.new, shared: Bucket.new }
+            @products = []
+            @escape_counts = {}
+          end
+
+          def bucket(key)
+            @buckets.fetch(key)
+          end
+        end
+
+        WordNode = Struct.new(:set, :key, :depth, :children, :ending,
+                              :ending_beh, :ending_guard_beh, :cont, :sub) do
+          def initialize(set, key, depth)
+            super(set, key, depth, {}, [], {}, {}, {}, {})
+          end
+        end
 
         def errors(document, compiler)
           checked(document, compiler).flat_map { |result| result[:errors] }
@@ -422,46 +462,717 @@ module Parsanol
         end
 
         def check_alternatives(name, node, document, compiler)
-          results = []
           branches = node.a
-          # One finding per (rule, reason) group: an N-branch alternation
-          # emits one grouped warning instead of N*(N-1)/2 pair lines.
-          buckets = { UNKNOWN_REASON => [], SHARED_REASON => [] }
-          branches.each_with_index do |branch, index|
-            if compiler.nullable?(branch) && index < branches.length - 1
-              later = branches[(index + 1)..]
-              results << if later.all? { |candidate| compiler.nullable?(candidate) }
-                           # Both sides always succeed: the later branches are dead
-                           # code, but acceptance is identical. Imported grammars
-                           # legitimately produce this (unordered ABNF choice), so
-                           # it is a warning, not the shadowing hazard.
-                           { errors: [],
-                             warnings: [dead_nullable_diagnostic(name, index + 1)] }
-                         else
-                           { errors: [empty_shadow_error(name, index + 1)], warnings: [] }
-                         end
-            end
+          branch_count = branches.length
+          facts = branches.map { |branch| analyse_branch(branch, document, compiler) }
+          nullable_findings = nullable_results(name, branches, compiler)
+          errors_by_index, error_keys = literal_error_pairs(name, facts)
+          counter = PairCounter.new
+          error_skip = error_skip_proc(error_keys, branch_count)
+          aggregate_warnings(counter, facts, error_skip)
 
-            branches[(index + 1)..].each_with_index do |later, j|
-              earlier_n = index + 1
-              later_n = index + j + 2
-              outcome = compare_branches(name, branch, earlier_n, later, later_n, document, compiler)
-              case outcome[:kind]
-              when :error
-                results << { errors: [outcome[:message]], warnings: [] }
-              when :warning
-                buckets[outcome[:reason]] << [earlier_n, later_n]
+          # The error pairs skip the warning buckets entirely: subtract
+          # each one from the bucket the candidate aggregation put it in
+          # (the generators already skip them for the representative
+          # pairs).
+          errors_by_index.each do |i, entries|
+            entries.each do |entry|
+              outcome = candidate_warning_for(facts, i, entry[0])
+              counter.bucket(outcome).total -= 1 if outcome
+            end
+          end
+          representative_pairs(counter)
+
+          results = []
+          branch_count.times do |index|
+            results << nullable_findings[index] if nullable_findings[index]
+            entries = errors_by_index[index]
+            next if entries.nil? || entries.empty?
+
+            entries.sort_by!(&:first)
+            entries.each { |entry| results << { errors: [entry[1]], warnings: [] } }
+          end
+          [UNKNOWN_REASON, SHARED_REASON].each do |reason|
+            bucket = counter.bucket(reason == UNKNOWN_REASON ? :unknown : :shared)
+            pairs = bucket.pairs
+            next if bucket.total <= 0 || pairs.empty?
+
+            results << { errors: [],
+                         warnings: [order_diagnostic(name, pairs, reason,
+                                                     branch_count, bucket.total)] }
+          end
+          results
+        end
+
+        # ---- branch analysis ------------------------------------------------
+        #
+        # Branch facts used to be rebuilt inside the O(k^2) pair walk: the
+        # literal string, the guarded word (with one Set per character) and
+        # the first set. Each branch is now analysed once; the warning
+        # buckets are aggregated from groups of branches sharing the facts
+        # that decide a pair's outcome (parsanol-ruby#805).
+
+        def analyse_branch(branch, document, compiler)
+          word = guarded_word(branch, document, compiler)
+          first = compiler.first_set(branch) - [Compiler::EPS]
+          any = first.include?(Compiler::ANY)
+          fs_key = any ? :any : first.to_a.sort
+          category = if word.nil? then :n
+                     elsif word[:guard].nil? then :u
+                     else :g
+                     end
+          positions = word&.fetch(:positions)
+          guard = word&.fetch(:guard)
+          Branch.new(literal_string(branch), literal_fold(branch), word, any,
+                     positions ? positions[0].to_a.sort : nil, fs_key,
+                     positions&.map { |set| set.to_a.sort },
+                     guard&.to_a&.sort,
+                     category)
+        end
+
+        def nullable_results(name, branches, compiler)
+          results = Array.new(branches.length)
+          nullable = branches.map { |branch| compiler.nullable?(branch) }
+          # all_later[i] is true when every branch after index i is nullable.
+          all_later = Array.new(branches.length + 1, true)
+          (branches.length - 1).downto(0) do |index|
+            all_later[index] = nullable[index] && all_later[index + 1]
+          end
+          last = branches.length - 1
+          branches.each_with_index do |_branch, index|
+            next if index >= last
+            next unless nullable[index]
+
+            results[index] = if all_later[index + 1]
+                               # Both sides always succeed: the later branches are dead
+                               # code, but acceptance is identical. Imported grammars
+                               # legitimately produce this (unordered ABNF choice), so
+                               # it is a warning, not the shadowing hazard.
+                               { errors: [],
+                                 warnings: [dead_nullable_diagnostic(name, index + 1)] }
+                             else
+                               { errors: [empty_shadow_error(name, index + 1)], warnings: [] }
+                             end
+          end
+          results
+        end
+
+        # Literal-shadow errors, computed without the pairwise walk: exact
+        # duplicates via a hash, prefix shadows via a character trie, and
+        # case shadows via the case-folded literal index. Each pair whose
+        # literals trigger an error is recorded once, in (earlier, later)
+        # order; `error_keys` lets the warning aggregation skip them.
+        def literal_error_pairs(name, facts)
+          literal_indices = []
+          facts.each_with_index { |fact, index| literal_indices << index if fact.literal }
+          errors_by_index = Hash.new { |hash, key| hash[key] = [] }
+          error_keys = {}
+          return [errors_by_index, error_keys] if literal_indices.empty?
+
+          by_string = Hash.new { |hash, key| hash[key] = [] }
+          literal_indices.each { |index| by_string[facts[index].literal] << index }
+
+          # Identical literals.
+          by_string.each_value do |indices|
+            indices.each_with_index do |earlier, position|
+              ((position + 1)...indices.length).each do |other|
+                later = indices[other]
+                errors_by_index[earlier] << [later,
+                                             "rule #{name}: branches #{earlier + 1} and #{later + 1} are identical"]
+                error_keys[(earlier * facts.length) + later] = true
               end
             end
           end
-          [UNKNOWN_REASON, SHARED_REASON].each do |reason|
-            pairs = buckets[reason]
+
+          # Prefix shadows: a shorter earlier literal that prefixes a later one.
+          trie = literal_prefix_trie(by_string)
+          literal_indices.each do |later|
+            later_lit = facts[later].literal
+            node = trie
+            # The empty string prefixes every non-empty literal.
+            next if later_lit.empty?
+
+            node[:terminal].each do |earlier|
+              next unless earlier < later
+              next unless later_lit.start_with?(facts[earlier].literal)
+
+              record_shadow(name, errors_by_index, error_keys, facts, earlier, later)
+            end
+            later_lit.each_char.with_index do |char, position|
+              node = node[:children][char]
+              break if node.nil?
+              next unless position + 1 < later_lit.length
+
+              node[:terminal].each do |earlier|
+                next unless earlier < later
+
+                record_shadow(name, errors_by_index, error_keys, facts, earlier, later)
+              end
+            end
+          end
+
+          # Case shadows: an earlier case-insensitive literal matching a later
+          # literal in every casing.
+          folded = Hash.new { |hash, key| hash[key] = [] }
+          literal_indices.each do |later|
+            later_lit = facts[later].literal
+            candidates = folded[later_lit.downcase(:fold)]
+            candidates&.each do |earlier|
+              earlier_lit = facts[earlier].literal
+              next if earlier_lit == later_lit
+              next if later_lit.start_with?(earlier_lit)
+              next unless earlier_lit.casecmp(later_lit).zero?
+
+              errors_by_index[earlier] << [later,
+                                           case_shadow_error(name, earlier + 1, earlier_lit,
+                                                             later + 1, later_lit)]
+              error_keys[(earlier * facts.length) + later] = true
+            end
+            folded[later_lit.downcase(:fold)] << later if facts[later].fold
+          end
+          [errors_by_index, error_keys]
+        end
+
+        def record_shadow(name, errors_by_index, error_keys, facts, earlier, later)
+          earlier_lit = facts[earlier].literal
+          later_lit = facts[later].literal
+          errors_by_index[earlier] << [later,
+                                       shadow_error(name, earlier + 1, earlier_lit,
+                                                    later + 1, later_lit)]
+          error_keys[(earlier * facts.length) + later] = true
+        end
+
+        def literal_prefix_trie(by_string)
+          root = { terminal: [], children: {} }
+          by_string.each do |literal, indices|
+            node = root
+            literal.each_char do |char|
+              node = (node[:children][char] ||= { terminal: [], children: {} })
+            end
+            node[:terminal].concat(indices)
+          end
+          root
+        end
+
+        def error_skip_proc(error_keys, branch_count)
+          return nil if error_keys.empty?
+
+          lambda do |i, j|
+            i, j = j, i if i > j
+            error_keys.key?((i * branch_count) + j)
+          end
+        end
+
+        def representative_pairs(counter)
+          counter.products.each do |bucket, list_a, list_b, same, skip|
+            next if bucket.total <= 0
+
+            pairs = smallest_pairs(list_a, list_b, same, REPRESENTATIVE_PAIRS, skip)
             next if pairs.empty?
 
-            results << { errors: [],
-                         warnings: [order_diagnostic(name, pairs, reason, branches.length)] }
+            bucket.add_pairs(pairs.map { |i, j| [i + 1, j + 1] })
           end
-          results
+        end
+
+        # Lexicographically smallest pairs of an index product (left x right,
+        # or left's combinations when `same`), skipping the excluded pairs.
+        def smallest_pairs(left, right, same, limit, skip)
+          out = []
+          return out if left.empty? || right.empty?
+
+          if same
+            left.each_with_index do |i, position|
+              return out if out.length >= limit
+
+              ((position + 1)...left.length).each do |other|
+                j = left[other]
+                next if skip&.call(i, j)
+
+                out << [i, j]
+                return out if out.length >= limit
+              end
+            end
+            return out
+          end
+
+          ia = 0
+          ib = 0
+          la = left.length
+          lb = right.length
+          while ia < la || ib < lb
+            if ib >= lb || (ia < la && left[ia] < right[ib])
+              i = left[ia]
+              jpos = ib
+              while jpos < lb
+                j = right[jpos]
+                unless skip&.call(i, j)
+                  out << [i, j]
+                  return out if out.length >= limit
+                end
+                jpos += 1
+              end
+              ia += 1
+            else
+              i = right[ib]
+              jpos = ia
+              while jpos < la
+                j = left[jpos]
+                unless skip&.call(i, j)
+                  out << [i, j]
+                  return out if out.length >= limit
+                end
+                jpos += 1
+              end
+              ib += 1
+            end
+          end
+          out
+        end
+
+        # ---- warning aggregation -------------------------------------------
+
+        def aggregate_warnings(counter, facts, error_skip)
+          n_indices = []
+          u_indices = []
+          g_indices = []
+          facts.each_with_index do |fact, index|
+            case fact.category
+            when :n then n_indices << index
+            when :u then u_indices << index
+            when :g then g_indices << index
+            end
+          end
+          w_indices = (u_indices + g_indices).sort
+          collect_n_unknown(counter, n_indices, w_indices, facts, error_skip)
+          collect_n_shared(counter, facts, error_skip)
+          u_groups = group_by_pos_and_beh(u_indices, facts)
+          collect_u_u(counter, u_groups, error_skip)
+          g_groups = group_by_pos_and_beh(g_indices, facts)
+          register_escapes(counter, u_indices, g_groups, facts)
+          collect_u_g(counter, u_groups, g_groups, facts, error_skip)
+          collect_guarded(counter, g_indices, facts)
+        end
+
+        def collect_n_unknown(counter, n_indices, w_indices, facts, error_skip)
+          n_any, n_fin = n_indices.partition { |index| facts[index].any }
+          w_any, w_fin = w_indices.partition { |index| facts[index].any }
+          add_indices_product(counter, n_any, n_any, same: true, outcome: :unknown, skip: error_skip)
+          add_indices_product(counter, n_any, n_fin, same: false, outcome: :unknown, skip: error_skip)
+          add_indices_product(counter, n_any, w_any, same: false, outcome: :unknown, skip: error_skip)
+          add_indices_product(counter, n_any, w_fin, same: false, outcome: :unknown, skip: error_skip)
+          add_indices_product(counter, n_fin, w_any, same: false, outcome: :unknown, skip: error_skip)
+        end
+
+        # Pairs with at least one non-word branch and both first sets finite
+        # share a warning when the first sets intersect.
+        def collect_n_shared(counter, facts, error_skip)
+          groups = {}
+          facts.each_with_index do |fact, index|
+            next if fact.any
+
+            entry = (groups[fact.beh_key] ||= { n: [], w: [] })
+            (fact.category == :n ? entry[:n] : entry[:w]) << index
+          end
+          keys = groups.keys
+          intersecting_key_pairs(keys).each do |a, b|
+            ga = groups[keys[a]]
+            gb = groups[keys[b]]
+            if a == b
+              add_indices_product(counter, ga[:n], ga[:n], same: true, outcome: :shared, skip: error_skip)
+              add_indices_product(counter, ga[:n], ga[:w], same: false, outcome: :shared, skip: error_skip)
+            else
+              add_indices_product(counter, ga[:n], gb[:n], same: false, outcome: :shared, skip: error_skip)
+              add_indices_product(counter, ga[:n], gb[:w], same: false, outcome: :shared, skip: error_skip)
+              add_indices_product(counter, ga[:w], gb[:n], same: false, outcome: :shared, skip: error_skip)
+            end
+          end
+        end
+
+        def group_by_pos_and_beh(indices, facts)
+          groups = {}
+          indices.each do |index|
+            fact = facts[index]
+            by_beh = (groups[fact.first_key] ||= {})
+            (by_beh[fact.beh_key] ||= []) << index
+          end
+          groups
+        end
+
+        def collect_u_u(counter, u_groups, error_skip)
+          keys = u_groups.keys
+          intersecting_key_pairs(keys).each do |a, b|
+            if a == b
+              by_beh = u_groups[keys[a]]
+              beh_keys = by_beh.keys
+              beh_keys.each_with_index do |ka, position|
+                list_a = by_beh[ka]
+                outcome = beh_outcome(ka, ka)
+                if outcome
+                  add_indices_product(counter, list_a, list_a, same: true, outcome: outcome,
+                                                               skip: error_skip)
+                end
+                ((position + 1)...beh_keys.length).each do |other|
+                  kb = beh_keys[other]
+                  outcome = beh_outcome(ka, kb)
+                  next unless outcome
+
+                  add_indices_product(counter, list_a, by_beh[kb], same: false, outcome: outcome,
+                                                                   skip: error_skip)
+                end
+              end
+            else
+              u_groups[keys[a]].each do |ka, list_a|
+                u_groups[keys[b]].each do |kb, list_b|
+                  outcome = beh_outcome(ka, kb)
+                  next unless outcome
+
+                  add_indices_product(counter, list_a, list_b, same: false, outcome: outcome,
+                                                               skip: error_skip)
+                end
+              end
+            end
+          end
+        end
+
+        def collect_u_g(counter, u_groups, g_groups, facts, error_skip)
+          u_keys = u_groups.keys
+          g_keys = g_groups.keys
+          cross_intersecting_key_pairs(u_keys, g_keys).each do |ui, gi|
+            ku = u_keys[ui]
+            kg = g_keys[gi]
+            u_groups[ku].each do |beh_u, list_u|
+              g_groups[kg].each do |beh_g, list_g|
+                outcome = beh_outcome(beh_u, beh_g)
+                next unless outcome
+
+                escapes = counter.escape_counts[[ku, kg, beh_u, beh_g]] || 0
+                count = (list_u.length * list_g.length) - escapes
+                next if count <= 0
+
+                skip = if escapes.zero?
+                         error_skip
+                       else
+                         lambda do |i, j|
+                           error_skip&.call(i, j) || escape_pair?(i, j, facts)
+                         end
+                       end
+                add_indices_product(counter, list_u, list_g, same: false, outcome: outcome,
+                                                             skip: skip, count: count)
+              end
+            end
+          end
+        end
+
+        # rubocop:disable-next Metrics/ParameterLists -- one keyword per product attribute
+        def add_indices_product(counter, list_a, list_b, same:, outcome:, skip: nil,
+                                count: nil)
+          return if list_a.empty? || list_b.empty? || (same && list_a.length < 2)
+
+          size = count || if same
+                            list_a.length * (list_a.length - 1) / 2
+                          else
+                            list_a.length * list_b.length
+                          end
+          return if size <= 0
+
+          bucket = counter.bucket(outcome)
+          bucket.total += size
+          counter.products << [bucket, list_a, list_b, same, skip]
+        end
+
+        def beh_outcome(beh_a, beh_b)
+          return :unknown if beh_a == :any || beh_b == :any
+
+          keys_intersect?(beh_a, beh_b) ? :shared : nil
+        end
+
+        def keys_intersect?(left, right)
+          i = 0
+          j = 0
+          while i < left.length && j < right.length
+            if left[i] == right[j]
+              return true
+            elsif left[i] < right[j]
+              i += 1
+            else
+              j += 1
+            end
+          end
+          false
+        end
+
+        def intersecting_key_pairs(keys)
+          pairs = []
+          keys.each_with_index do |a, i|
+            (i...keys.length).each do |j|
+              pairs << [i, j] if keys_intersect?(a, keys[j])
+            end
+          end
+          pairs
+        end
+
+        def cross_intersecting_key_pairs(keys_a, keys_b)
+          pairs = []
+          keys_a.each_with_index do |a, i|
+            keys_b.each_with_index do |b, j|
+              pairs << [i, j] if keys_intersect?(a, b)
+            end
+          end
+          pairs
+        end
+
+        # The warning bucket a pair belongs to if it is not an error pair.
+        def candidate_warning_for(facts, earlier_index, later_index)
+          a = facts[earlier_index]
+          b = facts[later_index]
+          if a.category == :n || b.category == :n
+            return :unknown if a.any || b.any
+
+            return keys_intersect?(a.beh_key, b.beh_key) ? :shared : nil
+          end
+          return nil unless keys_intersect?(a.first_key, b.first_key)
+          return :unknown if a.any || b.any
+
+          keys_intersect?(a.beh_key, b.beh_key) ? :shared : nil
+        end
+
+        # ---- guarded-word pairs --------------------------------------------
+
+        def build_word_trie(indices, facts)
+          root = WordNode.new(nil, nil, 0)
+          indices.each do |index|
+            fact = facts[index]
+            node = root
+            fact.positions_key.each_with_index do |key, position|
+              node = (node.children[key] ||= WordNode.new(fact.word[:positions][position],
+                                                          key, position + 1))
+            end
+            node.ending << index
+          end
+          finish_word_trie(root, facts)
+          root
+        end
+
+        def finish_word_trie(root, facts)
+          order = []
+          stack = [root]
+          until stack.empty?
+            node = stack.pop
+            order << node
+            stack.concat(node.children.values)
+          end
+          order.reverse_each do |node|
+            node.ending.each do |index|
+              fact = facts[index]
+              add_stat(node.ending_beh, fact.beh_key, index)
+              by_guard = (node.ending_guard_beh[fact.guard_key] ||= {})
+              add_stat(by_guard, fact.beh_key, index)
+            end
+            node.cont = merge_stat_maps(node.children.values.map(&:sub))
+            node.sub = merge_stat_maps([node.cont, node.ending_beh])
+          end
+        end
+
+        def add_stat(map, key, index)
+          stat = map[key]
+          if stat
+            stat.total += 1
+            stat.small = (stat.small + [index]).sort.first(REPRESENTATIVE_PAIRS)
+          else
+            map[key] = Stat.new(1, [index])
+          end
+        end
+
+        def merge_stat_maps(maps)
+          result = {}
+          maps.each do |map|
+            map.each do |key, stat|
+              existing = result[key]
+              result[key] = if existing
+                              Stat.new(existing.total + stat.total,
+                                       (existing.small + stat.small).sort.first(REPRESENTATIVE_PAIRS))
+                            else
+                              Stat.new(stat.total, stat.small)
+                            end
+            end
+          end
+          result
+        end
+
+        # Pairs of trie nodes whose exact position sets intersect (a self
+        # pair requires a non-empty set: an empty set is disjoint from
+        # itself, which is the guarded-pair rule's first-position test).
+        def intersect_node_pairs(nodes)
+          pairs = []
+          if nodes.length <= GROUP_PAIR_THRESHOLD
+            nodes.each_with_index do |a, i|
+              (i...nodes.length).each do |j|
+                pairs << [a, nodes[j]] if keys_intersect?(a.key, nodes[j].key)
+              end
+            end
+            return pairs
+          end
+
+          index = Hash.new { |hash, key| hash[key] = [] }
+          nodes.each_with_index { |node, i| node.key.each { |value| index[value] << i } }
+          seen = {}
+          index.each_value do |list|
+            list.each_with_index do |i, position|
+              ((position + 1)...list.length).each do |other|
+                j = list[other]
+                pair = i < j ? [i, j] : [j, i]
+                code = (pair[0] * nodes.length) + pair[1]
+                next if seen[code]
+
+                seen[code] = true
+                pairs << [nodes[pair[0]], nodes[pair[1]]]
+              end
+            end
+          end
+          nodes.each_with_index do |node, _i|
+            pairs << [node, node] unless node.key.empty?
+          end
+          pairs
+        end
+
+        def collect_guarded(counter, g_indices, facts)
+          return if g_indices.length < 2
+
+          root = build_word_trie(g_indices, facts)
+          stack = intersect_node_pairs(root.children.values).map do |node_a, node_b|
+            [node_a, node_b, node_a.equal?(node_b)]
+          end
+          until stack.empty?
+            node_a, node_b, same_node = stack.pop
+            process_word_node_pair(node_a, node_b, same_node, facts, counter) do |ca, cb|
+              stack << [ca, cb, ca.equal?(cb)]
+            end
+          end
+        end
+
+        def process_word_node_pair(node_a, node_b, same_node, facts, counter, &)
+          if same_node
+            add_map_within(counter, node_a.ending_beh)
+            node_a.ending_guard_beh.each_value do |by_beh|
+              guard = facts[by_beh.values.first.small.first].word[:guard]
+              node_a.children.each_value do |child|
+                next if (child.set - guard).empty?
+
+                add_map_cross(counter, by_beh, child.sub)
+              end
+            end
+            intersect_node_pairs(node_a.children.values).each(&)
+          else
+            add_map_cross(counter, node_a.ending_beh, node_b.ending_beh)
+            add_map_cross(counter, node_a.ending_beh, node_b.cont)
+            add_map_cross(counter, node_b.ending_beh, node_a.cont)
+            node_a.children.each_value do |ca|
+              node_b.children.each_value do |cb|
+                yield(ca, cb) if keys_intersect?(ca.key, cb.key)
+              end
+            end
+          end
+        end
+
+        def add_map_within(counter, map)
+          keys = map.keys
+          keys.each_with_index do |ka, position|
+            stat_a = map[ka]
+            add_stat_product(counter, stat_a, stat_a, same: true, beh_a: ka, beh_b: ka)
+            ((position + 1)...keys.length).each do |other|
+              kb = keys[other]
+              add_stat_product(counter, stat_a, map[kb], same: false, beh_a: ka, beh_b: kb)
+            end
+          end
+        end
+
+        def add_map_cross(counter, map_a, map_b)
+          map_a.each do |ka, stat_a|
+            map_b.each do |kb, stat_b|
+              add_stat_product(counter, stat_a, stat_b, same: false, beh_a: ka, beh_b: kb)
+            end
+          end
+        end
+
+        def add_stat_product(counter, stat_a, stat_b, same:, beh_a:, beh_b:)
+          outcome = beh_outcome(beh_a, beh_b)
+          return if outcome.nil?
+
+          count = same ? stat_a.total * (stat_a.total - 1) / 2 : stat_a.total * stat_b.total
+          return if count <= 0
+
+          bucket = counter.bucket(outcome)
+          bucket.total += count
+          pairs = smallest_pairs(stat_a.small, stat_b.small, same, REPRESENTATIVE_PAIRS, nil)
+          bucket.add_pairs(pairs.map { |i, j| [i + 1, j + 1] }) unless pairs.empty?
+        end
+
+        # ---- unguarded/guarded prefix escapes -------------------------------
+
+        # A shorter guarded word escapes a longer unguarded word when the
+        # longer word has the guard's word as an exact prefix and its next
+        # position is rejected by the guard. Counted per behaviour group so
+        # the candidate products can subtract them without enumerating the
+        # escaping pairs.
+        def register_escapes(counter, u_indices, g_groups, facts)
+          return if u_indices.empty? || g_groups.empty?
+
+          root = build_word_trie(u_indices, facts)
+          words = {}
+          g_groups.each_value do |by_beh|
+            by_beh.each do |beh_key, list|
+              list.each do |index|
+                word_key = [facts[index].positions_key, facts[index].guard_key]
+                (words[word_key] ||= []) << [index, beh_key]
+              end
+            end
+          end
+          words.each do |(positions_key, _guard_key), members|
+            first = facts[members.first[0]]
+            guard = first.word[:guard]
+            node = root
+            positions_key.each do |key|
+              node = node.children[key]
+              break if node.nil?
+            end
+            next if node.nil?
+
+            pos_key = first.first_key
+            by_beh_g = Hash.new(0)
+            members.each { |member| by_beh_g[member[1]] += 1 }
+            node.children.each_value do |child|
+              next unless (child.set - guard).empty?
+
+              child.sub.each do |beh_u, stat_u|
+                by_beh_g.each do |beh_g, count_g|
+                  key = [pos_key, pos_key, beh_u, beh_g]
+                  counter.escape_counts[key] =
+                    (counter.escape_counts[key] || 0) + (stat_u.total * count_g)
+                end
+              end
+            end
+          end
+        end
+
+        def escape_pair?(first_index, second_index, facts)
+          a = facts[first_index]
+          b = facts[second_index]
+          if a.category == :g && b.category == :u
+            guarded = a
+            unguarded = b
+          elsif b.category == :g && a.category == :u
+            guarded = b
+            unguarded = a
+          else
+            return false
+          end
+
+          pg = guarded.word[:positions]
+          pu = unguarded.word[:positions]
+          return false unless pg.length < pu.length
+          return false unless (0...pg.length).all? { |k| pg[k] == pu[k] }
+
+          (pu[pg.length] - guarded.word[:guard]).empty?
         end
 
         def empty_shadow_error(name, branch_number)
@@ -479,42 +1190,8 @@ module Parsanol
                          advisory: true)
         end
 
-        # rubocop:disable Metrics/ParameterLists -- the lint pair walk
-        # carries both branch positions plus the analysis facade.
-        def compare_branches(name, earlier, earlier_n, later, later_n, document, compiler)
-          earlier_lit = literal_string(earlier)
-          later_lit = literal_string(later)
-          earlier_fold = literal_fold(earlier)
-          if earlier_lit && later_lit
-            if earlier_lit == later_lit
-              return { kind: :error,
-                       message: "rule #{name}: branches #{earlier_n} and #{later_n} are identical" }
-            elsif later_lit.start_with?(earlier_lit)
-              return { kind: :error,
-                       message: shadow_error(name, earlier_n, earlier_lit, later_n, later_lit) }
-            elsif earlier_fold && earlier_lit.casecmp(later_lit).zero?
-              # A case-insensitive earlier literal matches every casing
-              # the later literal could: the later branch is dead (same
-              # class as the prefix shadow above).
-              return { kind: :error,
-                       message: case_shadow_error(name, earlier_n, earlier_lit, later_n, later_lit) }
-            end
-          end
-          return { kind: :none } if guarded_pair_safe?(earlier, later, document, compiler)
-
-          first_earlier = compiler.first_set(earlier) - [Compiler::EPS]
-          first_later = compiler.first_set(later) - [Compiler::EPS]
-          if first_earlier.include?(Compiler::ANY) || first_later.include?(Compiler::ANY)
-            return { kind: :warning, reason: UNKNOWN_REASON }
-          end
-          return { kind: :none } if !first_earlier.intersect?(first_later)
-
-          { kind: :warning, reason: SHARED_REASON }
-        end
-        # rubocop:enable Metrics/ParameterLists
-
-        def order_diagnostic(name, pairs, reason, branch_count)
-          if pairs.length == 1
+        def order_diagnostic(name, pairs, reason, branch_count, count = pairs.length)
+          if count == 1
             earlier, later = pairs.first
             message = "rule #{name}: branches #{earlier} and #{later} are order-dependent (#{reason})"
             Diagnostic.new(code: ORDER_CODE, severity: :warning, rule: name.to_s,
@@ -523,12 +1200,12 @@ module Parsanol
           else
             reps = pairs.first(REPRESENTATIVE_PAIRS)
               .map { |a, b| "branches #{a} and #{b}" }.join(", ")
-            message = "rule #{name}: #{pairs.length} branch pairs are order-dependent (#{reason}) " \
+            message = "rule #{name}: #{count} branch pairs are order-dependent (#{reason}) " \
                       "among #{branch_count} branches; e.g. #{reps}"
             Diagnostic.new(code: ORDER_CODE, severity: :warning, rule: name.to_s,
                            branch: pairs.first[0],
                            branches: pairs.first(REPRESENTATIVE_PAIRS).flatten.uniq,
-                           count: pairs.length, message: message, reason: reason)
+                           count: count, message: message, reason: reason)
           end
         end
 
@@ -568,34 +1245,7 @@ module Parsanol
         # prefix of the longer and its guard rejects the longer word's
         # next character set. Leading nullable items (the shared
         # whitespace skip) are peeled before the token analysis.
-        def guarded_pair_safe?(earlier, later, document, compiler)
-          w1 = guarded_word(earlier, document, compiler)
-          return false if w1.nil?
-
-          w2 = guarded_word(later, document, compiler)
-          return false if w2.nil?
-
-          p1 = w1[:positions]
-          p2 = w2[:positions]
-          return true unless p1[0].intersect?(p2[0])
-
-          both_guarded = !w1[:guard].nil? && !w2[:guard].nil?
-          if both_guarded
-            shared = [p1.length, p2.length].min
-            return true if (0...shared).any? { |i| !p1[i].intersect?(p2[i]) }
-          end
-
-          if p1.length == p2.length
-            false
-          elsif p1.length < p2.length
-            p1 == p2[0, p1.length] &&
-              !w1[:guard].nil? && (p2[p1.length] - w1[:guard]).empty?
-          else
-            p2 == p1[0, p2.length] &&
-              !w2[:guard].nil? && (p1[p2.length] - w2[:guard]).empty?
-          end
-        end
-
+        # (guarded_pair_safe? moved to the grouped/trie aggregation above)
         def guarded_word(node, document, compiler)
           seen = Set.new
           node = unwrap_analysis_node(node, document, seen)
@@ -1052,10 +1702,10 @@ module Parsanol
         # the whole file. Everything else stays a hard error.
         OPT_OUT = /#+\s*parg-lint:\s*allow\b[^\n]*\bduplicate[-_]captures?\b/
 
-        def errors(document, _compiler)
+        def errors(document, compiler)
           return [] if opted_out?(document)
 
-          Walker.new(document).findings
+          findings(document, compiler)
         end
 
         # The opt-out keeps the grammar compiling (parsanol-ruby#670), but
@@ -1063,16 +1713,26 @@ module Parsanol
         # outer capture is dropped from the result (parsanol-rs#1048):
         # report the findings as advisory warnings instead of discarding
         # them.
-        def warnings(document, _compiler)
+        def warnings(document, compiler)
           return [] unless opted_out?(document)
 
-          Walker.new(document).findings.map { |message| Advisory.new(message) }
+          findings(document, compiler).map { |message| Advisory.new(message) }
         end
 
         private
 
         def opted_out?(document)
           document.source.to_s.match?(OPT_OUT)
+        end
+
+        # One walk per compile: the same findings back the strict errors
+        # and the opted-out advisories, and the compiler runs the strategy
+        # from both the warnings and the envelope-warnings passes
+        # (parsanol-ruby#805).
+        def findings(document, compiler)
+          compiler.lint_memo(:duplicate_captures) do
+            Walker.new(document).findings
+          end
         end
 
         # The per-compile walk -- Context information (the Ractor law):
@@ -1083,6 +1743,7 @@ module Parsanol
             @document = document
             @source = document.source
             @memo = {}
+            @newlines = nil
           end
 
           def findings
@@ -1168,16 +1829,29 @@ module Parsanol
 
           # 1-based line/column for a character offset into the document
           # source; nil when the offset is unknown (imported rules carry
-          # no position in the merged source).
+          # no position in the merged source). The newline positions are
+          # indexed once: rescanning the whole prefix per finding was
+          # quadratic on large grammars with many duplicate captures
+          # (parsanol-ruby#805).
           def position(offset)
             return nil if offset.nil? || @source.nil?
 
             offset = @source.length if offset > @source.length
-            prefix = @source[0, offset]
-            line = prefix.count("\n") + 1
-            last_newline = prefix.rindex("\n")
+            newlines = (@newlines ||= newline_offsets)
+            following = newlines.bsearch_index { |at| at >= offset } || newlines.length
+            line = following + 1
+            last_newline = following.zero? ? nil : newlines[following - 1]
             column = last_newline ? offset - last_newline : offset + 1
             [line, column]
+          end
+
+          def newline_offsets
+            offsets = []
+            at = -1
+            while (at = @source.index("\n", at + 1))
+              offsets << at
+            end
+            offsets
           end
         end
       end
@@ -1233,9 +1907,11 @@ module Parsanol
         def advisory? = true
 
         def warnings(document, _compiler)
-          counts = Hash.new(0)
-          document.rules.each do |name, node|
-            collect_refs(node, document, { name => true }, counts)
+          direct = Hash.new(0)
+          owner = {}
+          referenced_by_other = {}
+          document.rules.each do |body_name, node|
+            direct_refs(node, body_name, direct, owner, referenced_by_other)
           end
 
           injected = Compiler::BUILTIN_CLASSES.keys +
@@ -1246,7 +1922,7 @@ module Parsanol
             next if name.to_s.start_with?(resync_prefix)
             next if document.entries.value?(name)
 
-            case counts[name]
+            case reference_count(name, direct, owner, referenced_by_other)
             when 0
               "rule #{name.inspect} is referenced by no rule -- dead " \
               "unless it is a future entry; drop it or wire it in"
@@ -1261,26 +1937,47 @@ module Parsanol
 
         private
 
-        def collect_refs(node, document, seen, counts)
+        # The number of references the rule-usage report sees, capped at 2:
+        # 0, 1, or 2 ("more than one"). The original walk started from every
+        # rule and followed references transitively, re-walking each
+        # reachable body once per root — quadratic on the large
+        # token-layer grammars (parsanol-ruby#805). A body's references
+        # contribute once per root that reaches the body: the body's own
+        # rule itself, plus every other rule that can reach it — which
+        # happens exactly when another rule references the body directly.
+        # Only 0/1/many matters, so a single direct reference in a body
+        # that another rule references already counts as many.
+        def reference_count(name, direct, owner, referenced_by_other)
+          count = direct[name]
+          return count unless count == 1
+
+          referenced_by_other[owner[name]] ? 2 : 1
+        end
+
+        # Direct reference occurrences per rule body, scanned once per
+        # body: `:ref` nodes (which also create reachability edges) and
+        # `:switch` arms (which count without being followed).
+        def direct_refs(node, body_name, direct, owner, referenced_by_other)
           case node.kind
           when :ref
             rule = node.a
-            counts[rule] += 1
-            return if seen[rule]
-
-            seen[rule] = true
-            target = document.rules[rule]
-            collect_refs(target, document, seen, counts) if target
+            direct[rule] += 1
+            owner[rule] = body_name if direct[rule] == 1
+            referenced_by_other[rule] = true if rule != body_name
           when :alt, :seq
-            node.a.each { |child| collect_refs(child, document, seen, counts) }
+            node.a.each { |child| direct_refs(child, body_name, direct, owner, referenced_by_other) }
           when :cap, :pred
-            collect_refs(node.b, document, seen, counts)
+            direct_refs(node.b, body_name, direct, owner, referenced_by_other)
           when :state_push, :set
-            collect_refs(node.b, document, seen, counts) if node.b.is_a?(Node)
+            direct_refs(node.b, body_name, direct, owner, referenced_by_other) if node.b.is_a?(Node)
           when :state_scope, :rep, :opt, :lazy_rep, :lazy_opt
-            collect_refs(node.a, document, seen, counts)
+            direct_refs(node.a, body_name, direct, owner, referenced_by_other)
           when :switch
-            node.b.each { |pair| counts[pair[1]] += 1 }
+            node.b.each do |pair|
+              rule = pair[1]
+              direct[rule] += 1
+              owner[rule] = body_name if direct[rule] == 1
+            end
           end
         end
       end
