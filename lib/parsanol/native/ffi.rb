@@ -168,6 +168,92 @@ module Parsanol
           parse_handle(handle, input)
         end
 
+        # ---- VM session API (parsanol-ruby#809) -------------------------
+        #
+        # The C ABI's additive `parsanol_c_vm_session_*` doors back the
+        # extension's `Native._vm_session_*` when the MRI extension cannot
+        # load. A session is owned by the Ractor that opened it: the
+        # engine's session map is process-wide, but the Ruby handle is
+        # never published or borrowed across Ractors (ruby#764 rules).
+
+        # Error messages the engine reports (parsanol-rs ffi/c.rs).
+        NO_VM_PROGRAM_ERROR = "grammar has no static VM program"
+        UNKNOWN_VM_SESSION_ERROR = "unknown vm session handle"
+        VM_SESSION_STATS_CELLS = 14
+
+        # Whether the bound cdylib carries the VM session doors (a
+        # cdylib built before parsanol-ruby#809 lacks them).
+        def vm_session_supported?
+          st = state
+          return false unless available? && st[:binding]
+
+          %i[c_vm_session_new c_vm_session_parse c_vm_session_release
+             c_vm_session_stats].all? { |name| st[:binding].respond_to?(name) }
+        end
+
+        # Open a VM session over a serialized grammar. Returns nil when
+        # the grammar has no static VM program (not compilable to the
+        # bytecode VM or invokes host callbacks; the caller keeps its
+        # walker path); raises ArgumentError for a malformed grammar.
+        def vm_session_new(grammar_json)
+          binding = require_vm_session_binding!(state)
+          handle = binding.c_vm_session_new(grammar_json)
+          return handle unless handle.zero?
+
+          detail = binding.c_last_error.to_s
+          return nil if detail == NO_VM_PROGRAM_ERROR
+
+          raise ArgumentError,
+                detail.empty? ? "vm session creation failed" : detail
+        end
+
+        # Parse within a VM session: `edit_offset < 0` runs the cold
+        # parse, otherwise (edit_offset, old_length, new_length) is the
+        # edit since the previous call. Raises ArgumentError for an
+        # unknown handle and RuntimeError on a parse failure.
+        def vm_session_parse(handle, input, edit_offset, old_length, new_length)
+          st = state
+          binding = require_vm_session_binding!(st)
+          args = [handle, input, input.bytesize, edit_offset, old_length, new_length]
+          written = vm_session_parse_into(st, binding, args)
+          if written.positive?
+            return ::Parsanol::Native::BatchDecoder.decode_and_flatten(
+              st[:buffer].read_array_of_uint64(written), input, ::Parsanol::Slice
+            )
+          end
+          if binding.c_last_error.to_s == UNKNOWN_VM_SESSION_ERROR
+            raise ArgumentError, "unknown vm session: #{handle}"
+          end
+
+          raise failure_message(st)
+        end
+
+        # Release a VM session; true when a handle was removed.
+        def vm_session_release(handle) # rubocop:disable Naming/PredicateMethod -- mirrors the extension's boolean return
+          binding = require_vm_session_binding!(state)
+          binding.c_vm_session_release(handle) != 0
+        end
+
+        # The session counters as the same Hash the extension returns.
+        def vm_session_stats(handle)
+          binding = require_vm_session_binding!(state)
+          cells = FFI::MemoryPointer.new(:uint64, VM_SESSION_STATS_CELLS)
+          written = binding.c_vm_session_stats(handle, cells, VM_SESSION_STATS_CELLS)
+          unless written == VM_SESSION_STATS_CELLS
+            detail = binding.c_last_error.to_s
+            raise ArgumentError,
+                  detail.empty? ? "unknown vm session: #{handle}" : detail
+          end
+          values = cells.read_array_of_uint64(VM_SESSION_STATS_CELLS)
+          { hits: values[0], misses: values[1], stores: values[2],
+            entries: values[3], kept_prefix: values[4],
+            shifted_suffix: values[5], dropped: values[6],
+            cold: values[7] == 1, compacted: values[8] == 1,
+            reusable: values[9] == 1, memo_len: values[10],
+            input_len: values[11], compactions: values[12],
+            last_derive_us: values[13] }
+        end
+
         private
 
         # Bind the cdylib in this Ractor's Context (idempotent) and
@@ -286,6 +372,22 @@ module Parsanol
             rescue FFI::NotFoundError
               nil
             end
+            # Optional (parsanol-ruby#809): edit-aware VM session doors.
+            # Absent from cdylibs built before the symbols;
+            # `vm_session_supported?` reports the capability.
+            begin
+              attach_function :c_vm_session_new, :parsanol_c_vm_session_new,
+                              %i[string], :uint64
+              attach_function :c_vm_session_parse, :parsanol_c_vm_session_parse,
+                              %i[uint64 buffer_in size_t long_long long_long
+                                 long_long pointer size_t], :long_long
+              attach_function :c_vm_session_release, :parsanol_c_vm_session_release,
+                              %i[uint64], :int
+              attach_function :c_vm_session_stats, :parsanol_c_vm_session_stats,
+                              %i[uint64 pointer size_t], :long_long
+            rescue FFI::NotFoundError
+              nil
+            end
           end
           # Probe the symbols now so a mismatched library fails loudly
           # at availability time, not at first parse. c_release(0) is a
@@ -318,6 +420,32 @@ module Parsanol
             state[:buffer] = FFI::MemoryPointer.new(:uint64, cap * 2)
           end
           binding.c_parse_len(handle, input, input.bytesize, state[:buffer], cap)
+        end
+
+        # Bind the cdylib carrying the VM session symbols, or raise Error.
+        def require_vm_session_binding!(ffi_state)
+          binding = require_binding!(ffi_state)
+          unless vm_session_supported?
+            raise Error, "parsanol FFI library has no vm session symbols"
+          end
+
+          binding
+        end
+
+        # Two-call buffer protocol for a VM session parse. The engine holds
+        # the encoded batch across the retry, so the second call does not
+        # re-parse and does not re-apply the edit (the C ABI's idempotent
+        # pending-result contract). +args+ is the C call's six arguments.
+        def vm_session_parse_into(state, binding, args)
+          needed = binding.c_vm_session_parse(*args, nil, 0)
+          return needed unless needed.negative?
+
+          cap = -needed
+          if state[:buffer].nil? || state[:buffer].total < cap * 8
+            state[:buffer]&.free
+            state[:buffer] = FFI::MemoryPointer.new(:uint64, cap * 2)
+          end
+          binding.c_vm_session_parse(*args, state[:buffer], cap)
         end
       end
     end

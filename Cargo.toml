@@ -21,3 +21,6 @@ debug = true
 # was vendored as 0.9.4 before.
 [patch.crates-io]
 rb-sys = { git = "https://github.com/oxidize-rb/rb-sys.git", rev = "abec487794e908039ccefb3744fcb8f464a0b67e" }
+# parsanol-ruby#809: the engine PR that adds the VM session Ruby FFI and
+# C ABI entries (parsanol-rs#1180, merged as 567fd3a8).
+parsanol = { git = "https://github.com/parsanol/parsanol-rs.git", rev = "567fd3a8e819d0d67ccf3606cd993912f2bea8a9" }

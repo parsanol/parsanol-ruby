@@ -91,6 +91,16 @@ module Parsanol
       @dead_shared_keys ||= {}
     end
 
+    # Parse-session handles (VM and walker incremental sessions) this
+    # Ractor opened: handle => :vm | :walker (parsanol-ruby#809). A
+    # session is OWNED by the Ractor that created it and is never
+    # published or borrowed across Ractors (the ruby#764 borrow rules):
+    # {Native::Parser.release_handles!} in a worker frees only the
+    # worker's own sessions, never main's.
+    def session_handles
+      @session_handles ||= {}
+    end
+
     # Builds and attaches the handle-table release finalizer. Built in
     # THIS module's binding, never in the Context's own method body: a
     # finalizer that closes over the object it is attached to pins that

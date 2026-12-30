@@ -75,8 +75,13 @@ no binary for (JRuby/TruffleRuby always) installs the same platform gem
 and runs the engine through the ffi cdylib tier (the `ffi` gem binds
 the vendored `libparsanol`) or, without it, the pure-Ruby engine.
 `Parsanol::Native::Parser.extension_loaded?` tells which tier is active;
-`Parsanol::IncrementalSession`, dynamic atoms and packed PARG artifacts
-need the extension.
+dynamic atoms, packed PARG artifacts and the walker half of
+`Parsanol::IncrementalSession` need the extension. The edit-aware
+bytecode-VM session (`Parsanol::VmSession`, `parsanol-ruby#809`) is also
+served by the ffi cdylib's additive `parsanol_c_vm_session_*` entries;
+`Parsanol::IncrementalSession` routes static VM grammars there (and
+falls back to the walker session for grammars without a static VM
+program, e.g. dynamic atoms).
 
 == Examples
 
