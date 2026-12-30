@@ -1696,6 +1696,12 @@ module Parsanol
       class DuplicateCaptures
         Capture = Struct.new(:name, :offset)
 
+        # Every warning this lint emits is an Advisory, never part of the
+        # envelope's lint payload: the envelope pass can skip the strategy
+        # instead of calling it again only to filter the advisories out
+        # (parsanol-ruby#805).
+        def advisory? = true
+
         # A file-level opt-out for legacy generated grammars (parsanol-ruby#670,
         # the Semalume lite tier): a comment with `parg-lint: allow
         # duplicate-captures` anywhere in the source disables this error for
