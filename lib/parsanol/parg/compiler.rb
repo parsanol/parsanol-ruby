@@ -889,7 +889,10 @@ module Parsanol
       # Whether `name` is a token type a parser-side reference may name:
       # a token rule's name or a `type(NAME)` target (#1105).
       def token_type_exists?(name)
-        token_rule_exists?(name) ||
+        @token_type_cache ||= {}
+        return @token_type_cache[name] if @token_type_cache.key?(name)
+
+        @token_type_cache[name] = token_rule_exists?(name) ||
           @document.token_modes.any? do |mode|
             mode.rules.any? do |rule|
               rule.commands.any? { |command| command.kind == :type && command.arg == name }
@@ -1198,9 +1201,26 @@ module Parsanol
       # empty input" compile errors. The walk guards rule references already
       # on the stack (a ref in a cycle contributes false — the least fixed
       # point), the same convention the left-recursion analysis uses.
+      #
+      # The result for a fresh walk (no rule on the visiting stack) depends
+      # only on the node, so it is memoized by node identity: the analysis
+      # passes (leftmost refs, ordering lint, repetition lint) ask the same
+      # shared sub-nodes repeatedly, and re-walking a recursive grammar per
+      # question is quadratic in the grammar size (parsanol-ruby#805).
       def nullable?(node, visiting = {})
         return true if node.nil?
 
+        if visiting.empty?
+          @nullable_fresh ||= {}.compare_by_identity
+          return @nullable_fresh[node] if @nullable_fresh.key?(node)
+
+          @nullable_fresh[node] = compute_nullable(node, visiting)
+        else
+          compute_nullable(node, visiting)
+        end
+      end
+
+      def compute_nullable(node, visiting)
         case node.kind
         when :lit then node.a.empty?
         when :class, :table then false
@@ -1231,6 +1251,7 @@ module Parsanol
           first_set(node).include?(EPS)
         end
       end
+      private :compute_nullable
 
       def first_set(node)
         @first_cache[node] ||= compute_first(node)
@@ -1344,6 +1365,11 @@ module Parsanol
 
           expand_left_recursive_rule(name, body)
         end
+        # The rewrite changed rule bodies: drop the analysis caches that
+        # were computed against the pre-expansion grammar.
+        @nullable_fresh = {}.compare_by_identity
+        @leftmost_cache = {}.compare_by_identity
+        @left_cycle_clean = {}
       end
 
       def left_recursive_body?(name, body)
@@ -2162,6 +2188,13 @@ module Parsanol
         return path[(path.index(name))..] if path.include?(name)
         return nil if visiting[name] == :done
 
+        # A rule proven to have no reachable left-recursion cycle is clean
+        # for every subsequent search (parsanol-ruby#805): the lint asks
+        # once per rule, and re-exploring the same clean sub-graph per rule
+        # was quadratic on the large token-layer grammars.
+        @left_cycle_clean ||= {}
+        return nil if @left_cycle_clean.key?(name)
+
         # A parser-side token reference (rs#1105) names no rule body:
         # it cannot anchor a left-recursive cycle.
         return nil if token_reference?(name)
@@ -2172,13 +2205,25 @@ module Parsanol
           return cycle if cycle
         end
         visiting[name] = :done
+        @left_cycle_clean[name] = true
         nil
       end
 
       # A self-reference under a predicate cannot anchor a fold (and the
       # lookbehind validation rejects rule bodies outright), so the
       # rewrite's scan stops there; cycle detection still walks through.
+      # Memoized by node identity + foldable flag (parsanol-ruby#805): the
+      # same rule bodies are scanned by expand_left_recursion! and by every
+      # cycle search.
       def leftmost_refs(node, foldable: false)
+        @leftmost_cache ||= {}.compare_by_identity
+        slot = (@leftmost_cache[node] ||= {})
+        return slot[foldable] if slot.key?(foldable)
+
+        slot[foldable] = compute_leftmost_refs(node, foldable)
+      end
+
+      def compute_leftmost_refs(node, foldable)
         case node.kind
         when :ref then [node.a]
         when :seq
