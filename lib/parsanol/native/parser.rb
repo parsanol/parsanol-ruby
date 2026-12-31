@@ -566,6 +566,8 @@ module Parsanol
             output << "[:lookbehind, " << atom.count.inspect << ", " << atom.pattern.inspect << ", " << atom.positive.inspect << "]"
           when Parsanol::Atoms::WordBoundary
             output << "[:word_boundary, " << atom.positive.inspect << "]"
+          when Parsanol::Atoms::Viable
+            output << "[:viable]"
           when Parsanol::Atoms::Token
             # The PARG lexer token layer (rs#1105): the token type name
             # and the layer's rules/commands are semantic — two grammars

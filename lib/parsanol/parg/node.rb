@@ -20,6 +20,13 @@ module Parsanol
     #   [:lazy_opt, child]                lazy maybe: absent until the
     #                                     continuation fails (ruby#641)
     #   [:pred,  positive, child]         &x / !x
+    #   [:viable]                         ~ the continuation-viability
+    #                                     predicate (rs#1210): zero-width,
+    #                                     succeeds iff the enclosing
+    #                                     continuation (the pending tail of
+    #                                     every enclosing sequence and
+    #                                     repetition up to the root) can
+    #                                     complete the parse from here
     #   [:cap,   name, child, offset]     x as name (offset = name token)
     #   [:ref,   name]                    rule reference
     #   [:table, table, column, ignore_case]  alternatives expanded from

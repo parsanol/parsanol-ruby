@@ -1227,7 +1227,7 @@ module Parsanol
         when :seq then node.a.all? { |item| nullable?(item, visiting) }
         when :alt then node.a.any? { |branch| nullable?(branch, visiting) }
         when :rep, :lazy_rep then node.b.zero? || nullable?(node.a, visiting)
-        when :opt, :lazy_opt then true
+        when :opt, :lazy_opt, :viable then true
         when :cap then nullable?(node.b, visiting)
         when :state_scope then nullable?(node.a, visiting)
         when :ref
@@ -1725,6 +1725,11 @@ module Parsanol
           else
             Atoms::Lookahead.new(build_atom(node.b), node.a)
           end
+        when :viable
+          # rs#1210: the continuation-viability predicate (engine wire
+          # atom `Viable`); every atom containing it is memoized under
+          # the continuation-frames fingerprint engine-side.
+          Atoms::Viable.new
         when :cap
           # "" as name is the PARG spelling of Ruby parslet's
           # str("").as(:name): an always-succeeding zero-width marker
@@ -2289,6 +2294,7 @@ module Parsanol
             node.a ? first_set(node.b) : Set.new([ANY])
           end
         when :cap then first_set(node.b)
+        when :viable then Set.new([EPS])
         when :state_scope then first_set(node.a)
         when :ref
           if @ref_stack.include?(node.a)
