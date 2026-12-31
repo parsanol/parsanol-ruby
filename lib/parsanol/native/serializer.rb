@@ -214,6 +214,9 @@ module Parsanol
       when Parsanol::Atoms::WordBoundary
         # parsanol-ruby#642: the zero-width word-boundary predicate.
         { "WordBoundary" => { "positive" => atom.positive } }
+      when Parsanol::Atoms::Viable
+        # rs#1210: the continuation-viability predicate.
+        { "Viable" => {} }
       when Parsanol::Atoms::Ignored
         serialize_ignored(atom)
       else

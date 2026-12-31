@@ -133,6 +133,7 @@ module Parsanol
               when "Maybe" then suffix(lower(atoms, fields["atom"]), 0, 1)
               when "Named", "Entity" then "( #{lower(atoms, fields['atom'])} )"
               when "Lookahead" then unsupported("lookahead (!x / &x)")
+              when "Viable" then unsupported("continuation viability guard (~)")
               when "BehindGuard" then unsupported("behind-guard (!<x / &<x)")
               when "Custom", "CustomRef" then unsupported("custom atom")
               when "Constant" then unsupported("constant atom")

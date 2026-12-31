@@ -735,6 +735,10 @@ module Parsanol
           node = parse_choice
           punct("]")
           Node.new(lazy ? :lazy_opt : :opt, node)
+        when "~"
+          # The continuation-viability predicate (rs#1210): zero-width,
+          # succeeds iff the enclosing continuation can complete the parse.
+          Node.new(:viable)
         else
           raise ParseError.new("unexpected #{token.value.inspect} in expression", token&.offset)
         end

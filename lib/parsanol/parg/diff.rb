@@ -258,6 +258,8 @@ module Parsanol
           "(behind #{behind['positive'] ? '&' : '!'} #{behind['look'].inspect})"
         elsif (boundary = a["WordBoundary"])
           "(boundary #{boundary['positive'] ? '\\b' : '\\B'})"
+        elsif a["Viable"]
+          "viable"
         elsif a["Cut"]
           "cut"
         elsif (ignore = a["Ignore"])
