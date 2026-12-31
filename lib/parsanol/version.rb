@@ -1,5 +1,5 @@
 # frozen_string_literal: true
 
 module Parsanol
-  VERSION = "1.8.42.0"
+  VERSION = "1.8.43.0"
 end
