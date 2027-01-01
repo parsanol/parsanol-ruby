@@ -1019,9 +1019,9 @@ that exposes a recovering parse):
    parsanol-rs#548 layer 2).
 3. **Cross-engine canonical equality.** The recovery envelopes are
    canonically equal across ruby (both lanes), rs native, and wasm on
-   the corrupted corpus (benchmarks/sota/corpora/json-corrupted, 61
+   the corrupted corpus (benchmarks/published/corpora/json-corrupted, 61
    cases; the differential is pinned by the ts suite and re-scored by
-   `benchmarks/sota/score_recovery.py`).
+   `benchmarks/published/score_recovery.py`).
 4. **Success paths are untouched.** Recovery activates only on
    failure; a successful parse pays nothing (asserted by the
    throughput receipts).
