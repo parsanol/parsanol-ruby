@@ -6,8 +6,8 @@
       {
         "platform": "x64-mingw-ucrt",
         "os": "windows-2022",
-        "ruby": "3.4",
-        "ruby_versions": ["3.2", "3.3", "3.4", "4.0"],
+        "ruby": "4.1",
+        "ruby_versions": ["3.2", "3.3", "3.4", "4.0", "4.1"],
         "description": "Windows x64 UCRT",
         "build": true,
         "test": true,
@@ -17,8 +17,8 @@
       {
         "platform": "arm64-mingw-ucrt",
         "os": "windows-11-arm",
-        "ruby": "3.4",
-        "ruby_versions": ["3.4", "4.0"],
+        "ruby": "4.1",
+        "ruby_versions": ["3.4", "4.0", "4.1"],
         "description": "Windows ARM64 UCRT",
         "build": true,
         "test": true,
@@ -30,8 +30,8 @@
       {
         "platform": "x86_64-darwin",
         "os": "macos-15-intel",
-        "ruby": "3.4",
-        "ruby_versions": ["3.2", "3.3", "3.4", "4.0"],
+        "ruby": "4.1",
+        "ruby_versions": ["3.2", "3.3", "3.4", "4.0", "4.1"],
         "description": "macOS Intel (x86_64)",
         "build": true,
         "test": true,
@@ -40,8 +40,8 @@
       {
         "platform": "arm64-darwin",
         "os": "macos-14",
-        "ruby": "3.4",
-        "ruby_versions": ["3.2", "3.3", "3.4", "4.0"],
+        "ruby": "4.1",
+        "ruby_versions": ["3.2", "3.3", "3.4", "4.0", "4.1"],
         "description": "macOS Apple Silicon (ARM64)",
         "build": true,
         "test": true,
@@ -52,8 +52,8 @@
       {
         "platform": "x86_64-linux",
         "os": "ubuntu-22.04",
-        "ruby": "3.4",
-        "ruby_versions": ["3.2", "3.3", "3.4", "4.0"],
+        "ruby": "4.1",
+        "ruby_versions": ["3.2", "3.3", "3.4", "4.0", "4.1"],
         "description": "Linux x86_64 (GNU libc)",
         "build": true,
         "test": true,
@@ -62,8 +62,8 @@
       {
         "platform": "x86_64-linux-musl",
         "os": "ubuntu-22.04",
-        "ruby": "3.4",
-        "ruby_versions": ["3.2", "3.3", "3.4", "4.0"],
+        "ruby": "4.1",
+        "ruby_versions": ["3.2", "3.3", "3.4", "4.0", "4.1"],
         "description": "Linux x86_64 musl libc (Alpine compatible)",
         "build": true,
         "test": false
@@ -73,8 +73,8 @@
       {
         "platform": "aarch64-linux",
         "os": "ubuntu-22.04-arm",
-        "ruby": "3.4",
-        "ruby_versions": ["3.2", "3.3", "3.4", "4.0"],
+        "ruby": "4.1",
+        "ruby_versions": ["3.2", "3.3", "3.4", "4.0", "4.1"],
         "description": "Linux ARM64 (GNU libc)",
         "build": true,
         "test": true,
@@ -83,8 +83,8 @@
       {
         "platform": "aarch64-linux-musl",
         "os": "ubuntu-22.04-arm",
-        "ruby": "3.4",
-        "ruby_versions": ["3.2", "3.3", "3.4", "4.0"],
+        "ruby": "4.1",
+        "ruby_versions": ["3.2", "3.3", "3.4", "4.0", "4.1"],
         "description": "Linux ARM64 musl libc (Alpine compatible)",
         "build": true,
         "test": false
@@ -94,8 +94,8 @@
       {
         "platform": "any",
         "os": "ubuntu-22.04",
-        "ruby": "3.4",
-        "ruby_versions": ["3.2", "3.3", "3.4", "4.0"],
+        "ruby": "4.1",
+        "ruby_versions": ["3.2", "3.3", "3.4", "4.0", "4.1"],
         "description": "Source gem (platform-independent)",
         "build": true,
         "test": false
@@ -121,5 +121,5 @@
     "x86_64-linux",
     "aarch64-linux"
   ],
-  "ruby_versions": ["3.2", "3.3", "3.4", "4.0"]
+  "ruby_versions": ["3.2", "3.3", "3.4", "4.0", "4.1"]
 }
