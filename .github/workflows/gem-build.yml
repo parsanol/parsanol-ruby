@@ -91,7 +91,7 @@ jobs:
 
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "3.4"
+          ruby-version: "4.1"
 
       # Build the Ruby 4.1-capable dock image for this platform (the
       # workflow-level RB_SYS_DOCK_* comment) and point rb-sys-dock at it
@@ -400,7 +400,7 @@ jobs:
 
       - uses: oxidize-rb/actions/setup-ruby-and-rust@v1
         with:
-          ruby-version: "3.4"
+          ruby-version: "4.1"
           bundler-cache: true
           cargo-cache: true
           cache-version: v2 # rs#305: stale ext caches masked real failures
@@ -423,7 +423,7 @@ jobs:
 
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "3.4"
+          ruby-version: "4.1"
 
       - name: Build lib-only platform stub
         run: |

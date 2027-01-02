@@ -38,7 +38,7 @@ jobs:
           path: parsanol-rs
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "3.4"
+          ruby-version: "4.1"
       - name: Install published gem into a sandbox
         run: |
           gem install parsanol --install-dir "$HOME/audit-gem" --no-document
